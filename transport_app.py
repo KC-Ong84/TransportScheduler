@@ -29,9 +29,39 @@ ROLE_PAGES = {
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
-st.markdown('''<style>.stApp{background:linear-gradient(135deg,#f4f7fc,#eef2f8)}
-[data-testid="stSidebar"]{background:#192132}[data-testid="stSidebar"] *{color:#f4f7ff}
-.stButton button{border-radius:12px}.block-container{max-width:1450px;padding-top:1.6rem}</style>''',unsafe_allow_html=True)
+st.markdown("""<style>
+/* Accessible light app with strong navy navigation contrast. */
+.stApp {background:#f4f7fb; color:#18283c;}
+[data-testid="stSidebar"] {background:#17243a;}
+[data-testid="stSidebar"] h1,
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {color:#f8fafc !important;}
+/* Sidebar controls: dark background + white text, never white-on-white. */
+[data-testid="stSidebar"] div.stButton > button {
+  background:#263c5b !important; color:#ffffff !important;
+  border:1px solid #6683a8 !important; border-radius:10px !important;
+  min-height:42px; font-weight:600 !important;
+}
+[data-testid="stSidebar"] div.stButton > button * {color:#ffffff !important;}
+[data-testid="stSidebar"] div.stButton > button:hover {
+  background:#34577f !important; border-color:#9bc2ef !important;
+}
+[data-testid="stSidebar"] div.stButton > button:focus-visible {
+  outline:3px solid #f8cc64 !important; outline-offset:2px;
+}
+/* Consistent contrast for inputs, tables and action buttons. */
+.stApp [data-testid="stWidgetLabel"] p {color:#20344e !important; font-weight:500;}
+.stApp input, .stApp textarea {color:#14263c !important;}
+.stApp div[data-baseweb="select"] > div {color:#14263c !important;}
+.stApp [data-testid="stMetricValue"] {color:#132840 !important;}
+.stApp div.stButton > button[kind="primary"],
+.stApp button[data-testid="stBaseButton-primary"] {
+  background:#1464a5 !important; color:#fff !important; border-color:#1464a5 !important;
+}
+.stApp div.stButton > button[kind="primary"] *,
+.stApp button[data-testid="stBaseButton-primary"] * {color:#fff !important;}
+.block-container {max-width:1450px; padding-top:1.6rem;}
+</style>""",unsafe_allow_html=True)
 
 
 def config(key):
