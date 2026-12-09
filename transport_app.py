@@ -85,17 +85,48 @@ def stamp(item,cols,key):
     return dt(parsed) or dt(c.get('text'))
 
 
+def raw_json(item, col):
+    try:
+        return json.loads(cell(item,col).get('value') or '{}')
+    except (ValueError,TypeError):
+        return {}
+
+
+def planned_date(item,cols):
+    raw=raw_json(item,cols.get('date'))
+    if isinstance(raw,dict) and raw.get('date'):
+        try:return date.fromisoformat(raw['date'][:10])
+        except ValueError:pass
+    display=val(item,cols,'date').strip()
+    for fmt in ('%Y-%m-%d','%b %d, %Y','%B %d, %Y','%d %b %Y'):
+        try:return datetime.strptime(display,fmt).date()
+        except ValueError:pass
+    return None
+
+
 def start_of(item,cols):
-    c=cell(item,cols.get('scheduled'))
-    try: raw=json.loads(c.get('value') or '{}')
-    except (ValueError,TypeError):raw={}
-    if isinstance(raw,dict) and raw.get('time'):
-        result=dt(raw)
-        if result:return result
-    day=val(item,cols,'date'); slot=val(item,cols,'slot')
+    # Planned Arrival Date + Planned Timeslot is the authoritative booking pair.
+    # monday date `text` is localized; use the ISO date in column `value`.
+    day=planned_date(item,cols)
+    slot=val(item,cols,'slot')
     m=re.search(r'(\d{1,2}):(\d{2})',slot)
-    try:return datetime.combine(date.fromisoformat(day[:10]),time(int(m.group(1)),int(m.group(2))),TZ) if m else None
-    except (ValueError,TypeError):return None
+    if day and m:
+        try:return datetime.combine(day,time(int(m.group(1)),int(m.group(2))),TZ)
+        except ValueError:pass
+    # Only use Scheduled Date as fallback if it includes an explicit time.
+    raw=raw_json(item,cols.get('scheduled'))
+    if isinstance(raw,dict) and raw.get('time'):
+        return dt(raw)
+    return None
+
+
+def is_active(status):
+    return str(status).strip().casefold() in {x.casefold() for x in ACTIVE}
+
+
+def unresolved_on_day(items,cols,day):
+    return [i for i in items if is_active(val(i,cols,'status'))
+            and planned_date(i,cols)==day and start_of(i,cols) is None]
 
 
 def records(items,cols):
@@ -106,7 +137,7 @@ def records(items,cols):
 
 def occupied(rows,start,exclude=None):
     end=start+timedelta(hours=1)
-    overlaps=[(r['start'],r['start']+timedelta(hours=1)) for r in rows if r['status'] in ACTIVE and r['start'] and r['id']!=exclude
+    overlaps=[(r['start'],r['start']+timedelta(hours=1)) for r in rows if is_active(r['status']) and r['start'] and r['id']!=exclude
               and r['start']<end and r['start']+timedelta(hours=1)>start]
     points={start}|{max(start,a) for a,b in overlaps}
     return max((sum(a<=t<b for a,b in overlaps) for t in points),default=0)
@@ -187,11 +218,11 @@ if not pin_guard(page):st.stop()
 if page=='Home':
     st.subheader('Terminal overview')
     a,b,c=st.columns(3)
-    a.metric('Active reservations',sum(r['status'] in ACTIVE for r in data))
+    a.metric('Active reservations',sum(is_active(r['status']) for r in data))
     b.metric('Pending approvals',sum(r['status']=='Submitted' for r in data))
     c.metric('Today planned',sum(bool(r['start'] and r['start'].date()==now.date()) for r in data))
     st.subheader('Upcoming bookings')
-    show_table(sorted([r for r in data if r['start'] and r['start']>=now and r['status'] in ACTIVE],key=lambda r:r['start'])[:20])
+    show_table(sorted([r for r in data if r['start'] and r['start']>=now and is_active(r['status'])],key=lambda r:r['start'])[:20])
 
 elif page=='Book transport':
     st.info('Choose an arrival date and start time to retrieve current bookings from monday.com. Each booking reserves one hour, with a maximum of three overlapping reservations.')
@@ -209,9 +240,10 @@ elif page=='Book transport':
     except RuntimeError as exc:
         st.error(f'Unable to check live capacity: {exc}')
         st.stop()
-    conflicting=sorted([r for r in availability_rows if r['status'] in ACTIVE and r['start']
+    conflicting=sorted([r for r in availability_rows if is_active(r['status']) and r['start']
                         and r['start']<end and r['start']+timedelta(hours=1)>start],
                        key=lambda r:r['start'])
+    unresolved=unresolved_on_day(availability_items,availability_cols,day)
     peak=occupied(availability_rows,start)
     remaining=max(0,3-peak)
     c1,c2,c3=st.columns(3)
@@ -219,6 +251,9 @@ elif page=='Book transport':
     c2.metric('Peak overlapping bookings',f'{peak} / 3')
     c3.metric('Existing bookings intersecting window',len(conflicting))
     st.caption(f'Window: {start:%d %b %Y %H:%M} to {end:%H:%M} (Singapore time). Pending and confirmed bookings reserve capacity.')
+    if unresolved:
+        st.error(f'{len(unresolved)} active booking(s) on this date have unreadable time data. Booking is disabled until corrected.')
+        st.write('Affected booking IDs: '+', '.join(str(i['id']) for i in unresolved))
     if peak>=3:
         st.error('This window is FULL. Choose another start time.')
     elif start<datetime.now(TZ)+timedelta(hours=24):
@@ -249,7 +284,7 @@ elif page=='Book transport':
         name=st.text_input('Booking description')
         requester=st.text_input('Requestor name')
         email=st.text_input('Requestor email (optional; used for My bookings)')
-        submit=st.form_submit_button('Submit booking',type='primary',disabled=(peak>=3 or start<datetime.now(TZ)+timedelta(hours=24)))
+        submit=st.form_submit_button('Submit booking',type='primary',disabled=(bool(unresolved) or peak>=3 or start<datetime.now(TZ)+timedelta(hours=24)))
     if submit:
         if not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):
             st.error('Complete all required fields.')
@@ -259,7 +294,9 @@ elif page=='Book transport':
             try:
                 # Final fresh read before write. Not atomic across simultaneous users.
                 _,fresh_cols,fresh_items=load_board(bid)
-                if occupied(records(fresh_items,fresh_cols),start)>=3:
+                if unresolved_on_day(fresh_items,fresh_cols,day):
+                    st.error('Some active bookings on this date have unreadable time data. Submission blocked.')
+                elif occupied(records(fresh_items,fresh_cols),start)>=3:
                     st.error('Slot has filled. Choose another time.')
                 else:
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),
@@ -279,7 +316,7 @@ elif page=='Slot calendar':
         for m in [0,15,30,45]:
             if h==21 and m>0:continue
             tick=datetime.combine(day,time(h,m),TZ)
-            matching=[r for r in data if r['status'] in ACTIVE and r['start'] and r['start']<=tick<r['start']+timedelta(hours=1)]
+            matching=[r for r in data if is_active(r['status']) and r['start'] and r['start']<=tick<r['start']+timedelta(hours=1)]
             grid.append({'Time':tick.strftime('%H:%M'),'Occupied':len(matching),'Remaining':max(0,3-len(matching)),
                          'Vehicles':', '.join(r['vehicle'] or r['name'] for r in matching)})
     st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)

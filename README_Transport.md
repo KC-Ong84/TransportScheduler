@@ -28,3 +28,6 @@ Expected original columns: Booking Status, Department, Requestor, Transporter Co
 
 ## Live availability on the booking page
 Changing the date or start time triggers a Streamlit rerun and a fresh monday.com board read. The page shows overlapping records and the minimum free capacity across the whole proposed hour, and disables Submit when full. The app rereads the board immediately before writing. This is still not an atomic concurrency guarantee.
+
+## Fix for existing bookings not counted
+The app now parses the raw ISO `value` of Planned Arrival Date rather than the localized `text` display (e.g. `Dec 10, 2026`), then parses the Planned Timeslot dropdown label. This pair is authoritative even when Scheduled Date is blank. A record with an active status and known planned date but an unreadable timeslot blocks new submissions for that date instead of silently reporting free capacity.
