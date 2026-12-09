@@ -270,7 +270,7 @@ def logout():
 
 
 def login():
-    st.title('Incoming Transport')
+    st.title('Transport Scheduler App')
     st.subheader('Role access')
     with st.form('login_form'):
         choice=st.selectbox('Department / role',list(ROLE_KEYS))
@@ -314,7 +314,7 @@ if page not in allowed:
     if page not in allowed:page=allowed[0]
     st.session_state['current_page']=page
 with st.sidebar:
-    st.title('Incoming Transport')
+    st.title('Transport Scheduler App')
     st.caption('Role: '+role)
     for target in allowed:
         st.button(('● ' if page==target else '')+target,key='nav_'+target,
