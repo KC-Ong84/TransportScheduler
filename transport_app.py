@@ -366,7 +366,7 @@ elif page=='Book transport':
     # Date and time must be OUTSIDE st.form: Streamlit forms only send changed values on submit.
     a,b=st.columns(2)
     day=a.date_input('Arrival date',now.date()+timedelta(days=2),key='booking_day')
-    slots=[time(h,m) for h in range(9,21) for m in [0,15,30,45]]
+    slots=[time(h,0) for h in range(9,21)]
     t=b.selectbox('Start time',slots,format_func=lambda x:x.strftime('%H:%M'),key='booking_time')
     start=datetime.combine(day,t,TZ)
     end=start+timedelta(hours=1)
@@ -459,41 +459,56 @@ elif page=='Book transport':
 elif page=='Slot calendar':
     view=st.radio('View',['Day','Week','Month'],horizontal=True)
     chosen=st.date_input('Reference date',now.date(),key='calendar_date')
-    def active_at(t):
-        return [r for r in data if is_active(r['status']) and r['start'] and r['start']<=t<r['start']+timedelta(hours=1)]
-    def daily_peak(d):
-        return max(len(active_at(datetime.combine(d,time(h,m),TZ))) for h in range(9,22) for m in (0,15,30,45) if h!=21 or m==0)
+    detail_allowed=role in ('Scheduler','Admin')
+
+    def active_at(tick):
+        return [r for r in data if is_active(r['status']) and r['start']
+                and r['start'] <= tick < r['start']+timedelta(hours=1)]
+
+    def peak_for_hour(day,h):
+        # Still inspect quarter-hour boundaries internally to account for
+        # historical monday.com bookings that started at 09:15, 09:30, etc.
+        return max(len(active_at(datetime.combine(day,time(h,m),TZ)))
+                   for m in (0,15,30,45))
+
+    def daily_peak(day):
+        return max(peak_for_hour(day,h) for h in range(9,21))
+
     if view=='Day':
         grid=[]
-        for h in range(9,22):
-            for m in (0,15,30,45):
-                if h==21 and m>0:continue
-                tick=datetime.combine(chosen,time(h,m),TZ)
-                matching=active_at(tick)
-                grid.append({'Time':tick.strftime('%H:%M'),'Occupied':len(matching),'Remaining':max(0,3-len(matching)),
-                             'Vehicles':', '.join(r['vehicle'] or r['name'] for r in matching)})
+        for h in range(9,21):
+            peak=peak_for_hour(chosen,h)
+            entry={'Hour':f'{h:02d}:00 - {h+1:02d}:00',
+                   'Peak occupied':peak,'Minimum available':max(0,3-peak)}
+            if detail_allowed:
+                # Details only for scheduler/admin; counts for bookers.
+                matches=[r for r in data if is_active(r['status']) and r['start']
+                         and r['start'] < datetime.combine(chosen,time(h,0),TZ)+timedelta(hours=1)
+                         and r['start']+timedelta(hours=1)>datetime.combine(chosen,time(h,0),TZ)]
+                entry['Vehicles']=', '.join(r['vehicle'] or r['name'] for r in matches)
+            grid.append(entry)
         st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
-        show_table(sorted([r for r in data if r['start'] and r['start'].date()==chosen],key=lambda r:r['start']))
+        if detail_allowed:
+            show_table(sorted([r for r in data if r['start'] and r['start'].date()==chosen],key=lambda r:r['start']))
     elif view=='Week':
         monday=chosen-timedelta(days=chosen.weekday())
         days=[monday+timedelta(days=i) for i in range(7)]
-        st.caption(f'Week of {monday:%d %b %Y}. Cells show concurrent occupancy / 3.')
         grid=[]
-        for h in range(9,22):
-            for m in (0,15,30,45):
-                if h==21 and m>0:continue
-                entry={'Time':f'{h:02d}:{m:02d}'}
-                for d in days:
-                    entry[d.strftime('%a %d %b')]=f'{len(active_at(datetime.combine(d,time(h,m),TZ)))}/3'
-                grid.append(entry)
-        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True,height=650)
-        st.dataframe(pd.DataFrame([{'Date':d.strftime('%a %d %b'),
-                   'Bookings':sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data),
-                   'Peak concurrent':daily_peak(d)} for d in days]),hide_index=True,use_container_width=True)
+        for h in range(9,21):
+            entry={'Hour':f'{h:02d}:00 - {h+1:02d}:00'}
+            for d in days:
+                entry[d.strftime('%a %d %b')]=f'{peak_for_hour(d,h)}/3'
+            grid.append(entry)
+        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
+        if detail_allowed:
+            st.dataframe(pd.DataFrame([{'Date':d.strftime('%a %d %b'),
+                'Active bookings':sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data),
+                'Peak occupied':daily_peak(d)} for d in days]),hide_index=True,use_container_width=True)
     else:
+        import calendar as cal
         first=chosen.replace(day=1)
         st.subheader(first.strftime('%B %Y'))
-        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(first.year,first.month):
+        for week in cal.Calendar(firstweekday=0).monthdatescalendar(first.year,first.month):
             columns=st.columns(7)
             for idx,d in enumerate(week):
                 if d.month!=first.month:
@@ -501,7 +516,7 @@ elif page=='Slot calendar':
                     continue
                 count=sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data)
                 columns[idx].metric(d.strftime('%a %d'),f'{count} bookings',f'Peak {daily_peak(d)}/3',delta_color='off')
-        st.caption('Monthly summary of booking counts and maximum concurrent occupancy.')
+        st.caption('Hourly peak occupancy summary. Historical quarter-hour bookings are included.')
 
 elif page=='My bookings':
     st.caption('Select an active monday.com Requestor. Shared role codes do not verify personal identity.')
