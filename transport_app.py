@@ -28,7 +28,7 @@ ROLE_PAGES = {
  'Gate':["Today's arrivals"],
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
-st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
+st.set_page_config(page_title='Transport Scheduler Application',page_icon='🚚',layout='wide')
 st.markdown("""<style>
 /* Accessible light app with strong navy navigation contrast. */
 .stApp {background:#f4f7fb; color:#18283c;}
