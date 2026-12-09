@@ -19,9 +19,8 @@ FIELDS = {'status':'Booking Status','department':'Department','requestor':'Reque
           'arrival':'Actual Arrival Time','departure':'Actual Departure Time',
           'delivery':'Delivery Status','remark':'Rejection Remark','email':'App Requestor Email'}
 PAGES = ['Home','Book transport','Slot calendar','My bookings','Pending approvals',
-         "Today's arrivals",'Dashboard','Roster','Notifications']
-RESTRICTED = {'Pending approvals':'SCHEDULER_PIN', "Today's arrivals":'GATE_PIN',
-              'Roster':'ADMIN_PIN'}
+         "Today's arrivals",'Dashboard']
+RESTRICTED = {'Pending approvals':'SCHEDULER_PIN', "Today's arrivals":'GATE_PIN'}
 st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
 st.markdown('''<style>.stApp{background:linear-gradient(135deg,#f4f7fc,#eef2f8)}
 [data-testid="stSidebar"]{background:#192132}[data-testid="stSidebar"] *{color:#f4f7ff}
@@ -142,8 +141,16 @@ def unresolved_on_day(items,cols,day):
             and planned_date(i,cols)==day and start_of(i,cols) is None]
 
 
+def requestor_ids(item, cols):
+    raw = raw_json(item, cols.get('requestor'))
+    if not isinstance(raw, dict):
+        return set()
+    return {str(entry['id']) for entry in raw.get('personsAndTeams', [])
+            if isinstance(entry, dict) and entry.get('kind') == 'person' and entry.get('id') is not None}
+
+
 def records(items,cols):
-    return [dict(id=i['id'],name=i['name'],url=i.get('url',''),start=start_of(i,cols),
+    return [dict(id=i['id'],name=i['name'],url=i.get('url',''),start=start_of(i,cols),requestor_ids=requestor_ids(i,cols),
                  **{key:val(i,cols,key) for key in ['status','department','requestor','transporter','mode','vehicle','cargo','po','bay','delivery','email']},
                  arrival=stamp(i,cols,'arrival'),departure=stamp(i,cols,'departure')) for i in items]
 
@@ -239,6 +246,31 @@ if page=='Home':
     show_table(sorted([r for r in data if r['start'] and r['start']>=now and is_active(r['status'])],key=lambda r:r['start'])[:20])
 
 elif page=='Book transport':
+    import hmac
+    if not st.session_state.get('booking_department'):
+        st.subheader('Department access')
+        st.caption('Enter your department access code to open the booking form.')
+        with st.form('booking_department_access'):
+            selected_department=st.selectbox('Department', ['Production', 'Purchasing'])
+            access_code=st.text_input('Department access code', type='password')
+            unlock=st.form_submit_button('Access booking form')
+        if unlock:
+            key='PRODUCTION_PIN' if selected_department=='Production' else 'PURCHASING_PIN'
+            expected=config(key)
+            if not expected:
+                st.error(f'{key} is not configured in Streamlit Secrets.')
+            elif hmac.compare_digest(access_code, expected):
+                st.session_state['booking_department']=selected_department
+                st.rerun()
+            else:
+                st.error('Invalid department access code.')
+        st.stop()
+    dept=st.session_state['booking_department']
+    col1,col2=st.columns([4,1])
+    col1.success(f'Booking access: {dept}')
+    if col2.button('Change department / lock'):
+        st.session_state.pop('booking_department',None)
+        st.rerun()
     st.info('Choose an arrival date and start time to retrieve current bookings from monday.com. Each booking reserves one hour, with a maximum of three overlapping reservations.')
     # Date and time must be OUTSIDE st.form: Streamlit forms only send changed values on submit.
     a,b=st.columns(2)
@@ -274,16 +306,6 @@ elif page=='Book transport':
         st.warning('This window is less than 24 hours away and cannot be booked.')
     else:
         st.success(f'{remaining} of 3 concurrent slots available for the entire selected hour.')
-    st.subheader('Existing bookings overlapping your selected hour')
-    if conflicting:
-        st.dataframe(pd.DataFrame([{
-            'Booking':r['name'],'Status':r['status'],'Vehicle':r['vehicle'],
-            'Department':r['department'],'Transporter':r['transporter'],
-            'Booked start':r['start'].strftime('%H:%M'),
-            'Booked end':(r['start']+timedelta(hours=1)).strftime('%H:%M')
-        } for r in conflicting]),hide_index=True,use_container_width=True)
-    else:
-        st.info('No Submitted or Confirmed bookings overlap this window.')
     if st.button('Refresh availability from monday.com',key='refresh_capacity'):
         st.rerun()
     st.divider()
@@ -298,7 +320,7 @@ elif page=='Book transport':
     user_lookup={str(u['id']):u for u in monday_users}
     with st.form('booking'):
         a,b=st.columns(2)
-        dept=a.selectbox('Department',['Production','Purchasing'])
+        a.text_input('Department', value=dept, disabled=True)
         mode=b.selectbox('Transport mode',['Road Tanker','ISO Tank','Container','Flexibag','Truck'])
         vehicle=a.text_input('Vehicle number')
         transporter=b.text_input('Transporter company')
@@ -352,12 +374,25 @@ elif page=='Slot calendar':
     show_table(sorted([r for r in data if r['start'] and r['start'].date()==day],key=lambda r:r['start']))
 
 elif page=='My bookings':
-    st.warning('Without login, email-based filtering is convenience only, not proof of ownership. Do not expose confidential booking data.')
-    email=st.text_input('Enter requestor email')
-    if email:
-        if not cols.get('email'):st.error('Add App Requestor Email text column to monday.com.')
-        else:show_table([r for r in data if r['email'].strip().lower()==email.strip().lower()])
-
+    st.caption('Find bookings assigned to a monday.com Requestor. Without sign-in, this lookup does not verify identity.')
+    if not cols.get('requestor'):
+        st.error('The existing Requestor column was not found on the board.')
+    else:
+        email=st.text_input('Enter requestor email').strip().casefold()
+        if email:
+            try:
+                users=load_monday_users()
+                matches=[u for u in users if (u.get('email') or '').strip().casefold()==email]
+                if not matches:
+                    st.info('No monday.com user matches that email.')
+                elif cols['requestor']['type']=='people':
+                    user_ids={str(u['id']) for u in matches}
+                    show_table([r for r in data if r['requestor_ids'] & user_ids])
+                else:
+                    names={u['name'].strip().casefold() for u in matches}
+                    show_table([r for r in data if r['requestor'].strip().casefold() in names])
+            except RuntimeError as exc:
+                st.error(f'Unable to resolve requestor from monday.com: {exc}')
 elif page=='Pending approvals':
     pending=sorted([r for r in data if r['status']=='Submitted'],key=lambda r:r['start'] or now)
     show_table(pending)
@@ -423,9 +458,3 @@ elif page=='Dashboard':
             dated['Day']=dated['start'].apply(lambda x:x.date())
             st.bar_chart(dated.groupby('Day').size())
 
-elif page=='Roster':
-    st.info('PINs are configured in Streamlit Cloud Secrets. No individual user roles are enforced in this no-login edition.')
-    st.write('Scheduler: SCHEDULER_PIN · Gate: GATE_PIN · Admin: ADMIN_PIN')
-
-elif page=='Notifications':
-    st.info('Persistent notifications are not included. Review status changes in the monday.com board.')
