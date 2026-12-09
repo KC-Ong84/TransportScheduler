@@ -25,3 +25,6 @@ Expected original columns: Booking Status, Department, Requestor, Transporter Co
 - `Requestor` may be a monday People column; a free-form name cannot be safely written to that type. `App Requestor Email` is recommended for attribution, but it is unverified without login.
 - Notifications are a placeholder; there are no persistent cross-user alerts. Slot reassignment and editable booking times are not implemented.
 - The app was syntax-checked, but no live monday.com API calls were made. Test on a copy of the board before production use.
+
+## Live availability on the booking page
+Changing the date or start time triggers a Streamlit rerun and a fresh monday.com board read. The page shows overlapping records and the minimum free capacity across the whole proposed hour, and disables Submit when full. The app rereads the board immediately before writing. This is still not an atomic concurrency guarantee.

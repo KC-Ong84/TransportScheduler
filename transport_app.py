@@ -194,39 +194,77 @@ if page=='Home':
     show_table(sorted([r for r in data if r['start'] and r['start']>=now and r['status'] in ACTIVE],key=lambda r:r['start'])[:20])
 
 elif page=='Book transport':
-    st.info('Each reservation occupies one hour. Up to three overlapping bookings are allowed. Submit at least 24 hours ahead.')
+    st.info('Choose an arrival date and start time to retrieve current bookings from monday.com. Each booking reserves one hour, with a maximum of three overlapping reservations.')
+    # Date and time must be OUTSIDE st.form: Streamlit forms only send changed values on submit.
+    a,b=st.columns(2)
+    day=a.date_input('Arrival date',now.date()+timedelta(days=2),key='booking_day')
+    slots=[time(h,m) for h in range(9,21) for m in [0,15,30,45]]
+    t=b.selectbox('Start time',slots,format_func=lambda x:x.strftime('%H:%M'),key='booking_time')
+    start=datetime.combine(day,t,TZ)
+    end=start+timedelta(hours=1)
+    # Every selection change reruns this script and fetches a fresh board snapshot.
+    try:
+        _,availability_cols,availability_items=load_board(bid)
+        availability_rows=records(availability_items,availability_cols)
+    except RuntimeError as exc:
+        st.error(f'Unable to check live capacity: {exc}')
+        st.stop()
+    conflicting=sorted([r for r in availability_rows if r['status'] in ACTIVE and r['start']
+                        and r['start']<end and r['start']+timedelta(hours=1)>start],
+                       key=lambda r:r['start'])
+    peak=occupied(availability_rows,start)
+    remaining=max(0,3-peak)
+    c1,c2,c3=st.columns(3)
+    c1.metric('Available capacity for selected hour',remaining)
+    c2.metric('Peak overlapping bookings',f'{peak} / 3')
+    c3.metric('Existing bookings intersecting window',len(conflicting))
+    st.caption(f'Window: {start:%d %b %Y %H:%M} to {end:%H:%M} (Singapore time). Pending and confirmed bookings reserve capacity.')
+    if peak>=3:
+        st.error('This window is FULL. Choose another start time.')
+    elif start<datetime.now(TZ)+timedelta(hours=24):
+        st.warning('This window is less than 24 hours away and cannot be booked.')
+    else:
+        st.success(f'{remaining} of 3 concurrent slots available for the entire selected hour.')
+    st.subheader('Existing bookings overlapping your selected hour')
+    if conflicting:
+        st.dataframe(pd.DataFrame([{
+            'Booking':r['name'],'Status':r['status'],'Vehicle':r['vehicle'],
+            'Department':r['department'],'Transporter':r['transporter'],
+            'Booked start':r['start'].strftime('%H:%M'),
+            'Booked end':(r['start']+timedelta(hours=1)).strftime('%H:%M')
+        } for r in conflicting]),hide_index=True,use_container_width=True)
+    else:
+        st.info('No Submitted or Confirmed bookings overlap this window.')
+    if st.button('Refresh availability from monday.com',key='refresh_capacity'):
+        st.rerun()
+    st.divider()
     with st.form('booking'):
         a,b=st.columns(2)
         dept=a.selectbox('Department',['Production','Purchasing'])
         mode=b.selectbox('Transport mode',['Road Tanker','ISO Tank','Container','Flexibag','Truck'])
         vehicle=a.text_input('Vehicle number')
         transporter=b.text_input('Transporter company')
-        day=a.date_input('Arrival date',now.date()+timedelta(days=2))
-        slots=[time(h,m) for h in range(9,21) for m in [0,15,30,45]]
-        t=b.selectbox('Start time',slots,format_func=lambda x:x.strftime('%H:%M'))
         po=st.text_input('PO / container number')
         cargo=st.text_area('Cargo / purpose')
         name=st.text_input('Booking description')
         requester=st.text_input('Requestor name')
         email=st.text_input('Requestor email (optional; used for My bookings)')
-        submit=st.form_submit_button('Submit booking',type='primary')
-    start=datetime.combine(day,t,TZ)
-    used=occupied(data,start)
-    st.metric('Available capacity for selected hour',max(0,3-used),f'{used}/3 occupied at peak')
+        submit=st.form_submit_button('Submit booking',type='primary',disabled=(peak>=3 or start<datetime.now(TZ)+timedelta(hours=24)))
     if submit:
-        if not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):st.error('Complete all required fields.')
-        elif start<datetime.now(TZ)+timedelta(hours=24):st.error('Book at least 24 hours in advance.')
+        if not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):
+            st.error('Complete all required fields.')
+        elif start<datetime.now(TZ)+timedelta(hours=24):
+            st.error('Book at least 24 hours in advance.')
         else:
             try:
-                # Fresh read reduces stale submissions but is NOT an atomic reservation.
+                # Final fresh read before write. Not atomic across simultaneous users.
                 _,fresh_cols,fresh_items=load_board(bid)
                 if occupied(records(fresh_items,fresh_cols),start)>=3:
                     st.error('Slot has filled. Choose another time.')
                 else:
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),
-                            'transporter':transporter.strip(),'date':day,'slot':f'{t:%H:%M} - {(start+timedelta(hours=1)):%H:%M}',
+                            'transporter':transporter.strip(),'date':day,'slot':f'{t:%H:%M} - {end:%H:%M}',
                             'scheduled':start,'cargo':cargo.strip(),'po':po.strip(),'email':email.strip()}
-                    # Requestor is often a People column: cannot set it using free-form name.
                     if fresh_cols.get('requestor') and fresh_cols['requestor']['type'] in ('text','long_text'):
                         fields['requestor']=requester.strip()
                     result=create(bid,name.strip(),values(fresh_cols,fields))
