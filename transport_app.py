@@ -45,6 +45,19 @@ def graphql(query,variables=None):
     return result['data']
 
 
+def load_monday_users():
+    """Read account users; retain monday user IDs for People-column writes."""
+    users=[]
+    page=1
+    while True:
+        batch=graphql('query($page:Int!){users(limit:200,page:$page){id name email is_pending enabled}}',{'page':page})['users']
+        users.extend(u for u in batch if u.get('enabled',True) and not u.get('is_pending',False))
+        if len(batch)<200:break
+        page+=1
+        if page>50:raise RuntimeError('User directory exceeds safe pagination limit.')
+    return sorted(users,key=lambda u:(u['name'].casefold(),str(u['id'])))
+
+
 def load_board(board_id):
     if not str(board_id).isdigit(): raise RuntimeError('Set numeric MONDAY_BOARD_ID in Secrets.')
     q='''query($ids:[ID!]){boards(ids:$ids){name columns{id title type} items_page(limit:500){cursor items{id name url column_values{id text value}}}}}'''
@@ -144,6 +157,7 @@ def occupied(rows,start,exclude=None):
 
 
 def encode(col,value):
+    if col['type']=='people':return {'personsAndTeams':[{'id':int(value),'kind':'person'}]}
     if col['type']=='status':return {'label':str(value)}
     if col['type']=='dropdown':return {'labels':[str(value)]}
     if col['type']=='date':
@@ -273,6 +287,15 @@ elif page=='Book transport':
     if st.button('Refresh availability from monday.com',key='refresh_capacity'):
         st.rerun()
     st.divider()
+    try:
+        monday_users=load_monday_users()
+    except RuntimeError as exc:
+        st.error(f'Unable to retrieve monday.com user list: {exc}')
+        st.stop()
+    if not monday_users:
+        st.error('No eligible monday.com users returned. Requestor selection is required.')
+        st.stop()
+    user_lookup={str(u['id']):u for u in monday_users}
     with st.form('booking'):
         a,b=st.columns(2)
         dept=a.selectbox('Department',['Production','Purchasing'])
@@ -282,8 +305,11 @@ elif page=='Book transport':
         po=st.text_input('PO / container number')
         cargo=st.text_area('Cargo / purpose')
         name=st.text_input('Booking description')
-        requester=st.text_input('Requestor name')
-        email=st.text_input('Requestor email (optional; used for My bookings)')
+        requestor_id=st.selectbox('Requestor (monday.com users)',list(user_lookup),
+            format_func=lambda uid:f"{user_lookup[uid]['name']} ({user_lookup[uid].get('email') or 'no email'})")
+        requester=user_lookup[requestor_id]['name']
+        email=user_lookup[requestor_id].get('email') or ''
+        st.caption('Requestor email is taken from the selected monday.com account.')
         submit=st.form_submit_button('Submit booking',type='primary',disabled=(bool(unresolved) or peak>=3 or start<datetime.now(TZ)+timedelta(hours=24)))
     if submit:
         if not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):
@@ -302,8 +328,11 @@ elif page=='Book transport':
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),
                             'transporter':transporter.strip(),'date':day,'slot':f'{t:%H:%M} - {end:%H:%M}',
                             'scheduled':start,'cargo':cargo.strip(),'po':po.strip(),'email':email.strip()}
-                    if fresh_cols.get('requestor') and fresh_cols['requestor']['type'] in ('text','long_text'):
-                        fields['requestor']=requester.strip()
+                    if fresh_cols.get('requestor'):
+                        if fresh_cols['requestor']['type']=='people':
+                            fields['requestor']=requestor_id
+                        elif fresh_cols['requestor']['type'] in ('text','long_text'):
+                            fields['requestor']=requester.strip()
                     result=create(bid,name.strip(),values(fresh_cols,fields))
                     st.success(f'Booking submitted: {result["id"]}')
                     if result.get('url'):st.link_button('Open booking in monday.com',result['url'])

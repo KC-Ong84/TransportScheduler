@@ -31,3 +31,6 @@ Changing the date or start time triggers a Streamlit rerun and a fresh monday.co
 
 ## Fix for existing bookings not counted
 The app now parses the raw ISO `value` of Planned Arrival Date rather than the localized `text` display (e.g. `Dec 10, 2026`), then parses the Planned Timeslot dropdown label. This pair is authoritative even when Scheduled Date is blank. A record with an active status and known planned date but an unreadable timeslot blocks new submissions for that date instead of silently reporting free capacity.
+
+## Requestor selection from monday.com users
+The booking form now queries the monday.com account's users (API token needs `users:read`), displays names/emails in a dropdown, and writes the selected user's **numeric monday ID** into the existing Requestor People column. If Requestor is a text column, it writes the selected name. If `App Requestor Email` exists, the selected user's email is also saved there. Without login, anyone with app access can select another user; selection does not prove identity. The user list is read when the booking page reruns and is not hard-coded.
