@@ -87,10 +87,9 @@ def load_monday_users():
     page=1
     while True:
         query=('query($page:Int!){users(limit:200,page:$page,status:[ACTIVE])'
-               '{id name email enabled is_view_only is_guest}}')
+               '{id name email is_view_only is_guest}}')
         batch=graphql(query,{'page':page})['users']
-        users.extend(u for u in batch if u.get('enabled') is True
-                     and u.get('is_view_only') is False and u.get('is_guest') is False)
+        users.extend(u for u in batch if u.get('is_view_only') is False and u.get('is_guest') is False)
         if len(batch)<200:break
         page+=1
         if page>50:raise RuntimeError('User directory exceeds safe pagination limit.')
