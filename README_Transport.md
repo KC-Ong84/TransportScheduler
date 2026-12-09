@@ -34,3 +34,6 @@ The app now parses the raw ISO `value` of Planned Arrival Date rather than the l
 
 ## Requestor selection from monday.com users
 The booking form now queries the monday.com account's users (API token needs `users:read`), displays names/emails in a dropdown, and writes the selected user's **numeric monday ID** into the existing Requestor People column. If Requestor is a text column, it writes the selected name. If `App Requestor Email` exists, the selected user's email is also saved there. Without login, anyone with app access can select another user; selection does not prove identity. The user list is read when the booking page reruns and is not hard-coded.
+
+## User API compatibility fix
+Removed unsupported `is_pending` and `enabled` fields from the monday.com users query. The requestor dropdown now asks only for `id`, `name`, and `email`.
