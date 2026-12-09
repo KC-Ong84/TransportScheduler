@@ -321,7 +321,6 @@ with st.sidebar:
                   on_click=go,args=(target,),use_container_width=True)
     if st.button('Refresh bookings'):st.rerun()
     st.button('Log out',on_click=logout)
-"""if page=='Slot calendar':calendar_access(role)"""
 
 bid=config('MONDAY_BOARD_ID')
 try:
