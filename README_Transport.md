@@ -1,0 +1,27 @@
+# Incoming Transport | Streamlit Community Cloud + monday.com
+
+## Deployment
+1. Upload `transport_app.py` and `requirements.txt` to your GitHub repository.
+2. In Streamlit Community Cloud deploy with entrypoint `transport_app.py`.
+3. App settings > Secrets: paste this TOML (replace placeholders):
+
+```toml
+MONDAY_API_TOKEN = "YOUR_MONDAY_API_TOKEN"
+MONDAY_BOARD_ID = "YOUR_NUMERIC_BOARD_ID"
+SCHEDULER_PIN = "LONG_PRIVATE_SCHEDULER_PASSWORD"
+GATE_PIN = "LONG_PRIVATE_GATE_PASSWORD"
+ADMIN_PIN = "LONG_PRIVATE_ADMIN_PASSWORD"
+```
+
+Do not commit a `secrets.toml` file to GitHub. No Entra login, PostgreSQL, or `DATABASE_URL` is required.
+
+## Board compatibility
+Expected original columns: Booking Status, Department, Requestor, Transporter Company, Transport Mode, Vehicle Number, Planned Arrival Date, Planned Timeslot, Scheduled Date, Cargo / Purpose, PO / Container No, Assigned Bay / Area, Actual Arrival Time, Delivery Status, Actual Departure Time. Add `Rejection Remark` (Text/Long Text) to enable rejection. Add `App Requestor Email` (Text) to support My bookings filtering. Set Booking Status labels `Submitted`, `Confirmed`, `Rejected`. Gate timestamp columns must be Date columns with time enabled, and Delivery Status must support `Completed` if used. Check all live board types and status labels before first write.
+
+## Important limitations
+- **No login:** shared PINs restrict scheduler, gate, and roster pages. They are not individual identity verification. Management dashboard, booking lists, and other pages are available to anyone with access to the app URL. Keep deployment access restricted and use strong, separate PINs. Shared PINs can be shared and are not resistant to repeated guessing; production use should add authentication or server-side rate limiting.
+- **No PostgreSQL:** the app rereads monday.com immediately before submission and approval, but these checks are **not atomic**. Two simultaneous submissions or other monday.com writers may exceed the three-booking cap. Do not claim a hard 3-slot guarantee. For a strict limit, centralize all writers behind a transactional booking service. Existing monday.com automations/direct edits can bypass checks.
+- `Submitted` and `Confirmed` reserve capacity; `Rejected` and `Cancelled` do not. A booking occupies `[start, start+1 hour)`. The app rejects a booking if any overlapping instant is at capacity. Start choices 09:00 through 20:45, in 15-minute increments.
+- `Requestor` may be a monday People column; a free-form name cannot be safely written to that type. `App Requestor Email` is recommended for attribution, but it is unverified without login.
+- Notifications are a placeholder; there are no persistent cross-user alerts. Slot reassignment and editable booking times are not implemented.
+- The app was syntax-checked, but no live monday.com API calls were made. Test on a copy of the board before production use.
