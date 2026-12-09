@@ -2,6 +2,9 @@
 No login/database. Restricted actions require shared PINs; capacity is best effort.
 """
 import json
+import hmac
+import html
+import calendar
 import os
 import re
 from datetime import datetime, date, time, timedelta
@@ -18,9 +21,13 @@ FIELDS = {'status':'Booking Status','department':'Department','requestor':'Reque
           'cargo':'Cargo / Purpose','po':'PO / Container No','bay':'Assigned Bay / Area',
           'arrival':'Actual Arrival Time','departure':'Actual Departure Time',
           'delivery':'Delivery Status','remark':'Rejection Remark','email':'App Requestor Email'}
-PAGES = ['Home','Book transport','Slot calendar','My bookings','Pending approvals',
-         "Today's arrivals",'Dashboard']
-RESTRICTED = {'Pending approvals':'SCHEDULER_PIN', "Today's arrivals":'GATE_PIN'}
+ROLE_PAGES = {
+ 'Production':['Book transport','My bookings','Slot calendar'],
+ 'Purchasing':['Book transport','My bookings','Slot calendar'],
+ 'Scheduler':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals"],
+ 'Gate':["Today's arrivals"],
+ 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
+ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
 st.markdown('''<style>.stApp{background:linear-gradient(135deg,#f4f7fc,#eef2f8)}
 [data-testid="stSidebar"]{background:#192132}[data-testid="stSidebar"] *{color:#f4f7ff}
@@ -49,7 +56,7 @@ def load_monday_users():
     users=[]
     page=1
     while True:
-        batch=graphql('query($page:Int!){users(limit:200,page:$page){id name email}}',{'page':page})['users']
+        batch=graphql('query($page:Int!){users(limit:200,page:$page,status:[ACTIVE]){id name email}}',{'page':page})['users']
         users.extend(batch)
         if len(batch)<200:break
         page+=1
@@ -141,12 +148,11 @@ def unresolved_on_day(items,cols,day):
             and planned_date(i,cols)==day and start_of(i,cols) is None]
 
 
-def requestor_ids(item, cols):
-    raw = raw_json(item, cols.get('requestor'))
-    if not isinstance(raw, dict):
-        return set()
-    return {str(entry['id']) for entry in raw.get('personsAndTeams', [])
-            if isinstance(entry, dict) and entry.get('kind') == 'person' and entry.get('id') is not None}
+def requestor_ids(item,cols):
+    raw=raw_json(item,cols.get('requestor'))
+    if not isinstance(raw,dict):return set()
+    return {str(x['id']) for x in raw.get('personsAndTeams',[])
+            if isinstance(x,dict) and x.get('kind')=='person' and x.get('id') is not None}
 
 
 def records(items,cols):
@@ -187,6 +193,12 @@ def update(bid,item_id,fields):
         {'b':str(bid),'i':str(item_id),'v':json.dumps(fields)})
 
 
+def post_rejection(item_id,reason):
+    body='<p><strong>Rejection reason:</strong> '+html.escape(reason).replace('\n','<br>')+'</p>'
+    return graphql('mutation($id:ID!,$body:String!){create_update(item_id:$id,body:$body){id}}',
+                   {'id':str(item_id),'body':body})['create_update']
+
+
 def show_table(rows):
     if not rows:st.info('No matching bookings.');return
     st.dataframe(pd.DataFrame([{'Booking':r['name'],'Start':r['start'].strftime('%d %b %Y %H:%M') if r['start'] else 'Missing',
@@ -194,23 +206,70 @@ def show_table(rows):
         'Bay':r['bay'],'ID':r['id']} for r in rows]),hide_index=True,use_container_width=True)
 
 
-def pin_guard(page):
-    key=RESTRICTED.get(page)
-    if not key:return True
-    expected=config(key)
-    if not expected:
-        st.error(f'{key} is missing from Streamlit Secrets. This page is disabled.');return False
-    if st.session_state.get('unlocked_'+page):return True
-    with st.form('pin_'+page):
-        pin=st.text_input('Enter access PIN / password',type='password')
-        submitted=st.form_submit_button('Unlock')
-    if submitted:
-        import hmac
-        if hmac.compare_digest(pin,expected):
-            st.session_state['unlocked_'+page]=True;st.rerun()
-        else:st.error('Incorrect PIN.')
-    return False
+def go(target):
+    st.session_state['current_page']=target
+    st.query_params['page']=target
 
+
+def logout():
+    for k in ('role','current_page','calendar_unlocked'):
+        st.session_state.pop(k,None)
+    st.query_params.clear()
+
+
+def login():
+    st.title('Incoming Transport')
+    st.subheader('Role access')
+    with st.form('login_form'):
+        choice=st.selectbox('Department / role',list(ROLE_KEYS))
+        code=st.text_input('Access code',type='password')
+        submit=st.form_submit_button('Enter',type='primary')
+    if submit:
+        expected=config(ROLE_KEYS[choice])
+        if not expected:st.error(f'{ROLE_KEYS[choice]} is not configured in Secrets.')
+        elif hmac.compare_digest(code,expected):
+            st.session_state['role']=choice
+            landing={'Production':'Book transport','Purchasing':'Book transport',
+                     'Scheduler':'Pending approvals','Gate':"Today's arrivals",'Admin':'Dashboard'}[choice]
+            go(landing)
+            st.rerun()
+        else:st.error('Incorrect access code.')
+    st.stop()
+
+
+def calendar_access(role):
+    if role in ('Scheduler','Admin') or st.session_state.get('calendar_unlocked'):return
+    expected=config('SCHEDULER_PIN')
+    if not expected:
+        st.error('SCHEDULER_PIN is missing.');st.stop()
+    st.info('Slot calendar requires the Scheduler code.')
+    with st.form('calendar_access'):
+        code=st.text_input('Scheduler code',type='password')
+        submit=st.form_submit_button('Unlock')
+    if submit:
+        if hmac.compare_digest(code,expected):
+            st.session_state['calendar_unlocked']=True;st.rerun()
+        else:st.error('Incorrect Scheduler code.')
+    st.stop()
+
+
+if 'role' not in st.session_state:login()
+role=st.session_state['role']
+allowed=ROLE_PAGES[role]
+page=st.session_state.get('current_page')
+if page not in allowed:
+    page=st.query_params.get('page','')
+    if page not in allowed:page=allowed[0]
+    st.session_state['current_page']=page
+with st.sidebar:
+    st.title('Incoming Transport')
+    st.caption('Role: '+role)
+    for target in allowed:
+        st.button(('● ' if page==target else '')+target,key='nav_'+target,
+                  on_click=go,args=(target,),use_container_width=True)
+    if st.button('Refresh bookings'):st.rerun()
+    st.button('Log out',on_click=logout)
+if page=='Slot calendar':calendar_access(role)
 
 bid=config('MONDAY_BOARD_ID')
 try:
@@ -220,23 +279,10 @@ except RuntimeError as exc:
     st.error(str(exc));st.stop()
 missing=[FIELDS[k] for k in ['status','department','transporter','mode','vehicle','date','slot','cargo','po'] if not cols.get(k)]
 if missing:st.error('Missing columns: '+', '.join(missing));st.stop()
-with st.sidebar:
-    st.title('🚚 Incoming Transport')
-    st.caption('Terminal booking · monday.com')
-    requested=st.query_params.get('page','Home')
-    if requested not in PAGES:requested='Home'
-    page=st.radio('Navigate',PAGES,index=PAGES.index(requested))
-    if page!=requested:st.query_params['page']=page;st.rerun()
-    if st.button('Refresh bookings'):st.rerun()
-    if page in RESTRICTED and st.session_state.get('unlocked_'+page):
-        if st.button('Lock this page'):
-            st.session_state.pop('unlocked_'+page,None);st.rerun()
+now=datetime.now(TZ)
 st.title(page)
 st.caption(f'{board["name"]} · Live monday.com records · Singapore time')
-now=datetime.now(TZ)
-if not pin_guard(page):st.stop()
-
-if page=='Home':
+if page=='Dashboard':
     st.subheader('Terminal overview')
     a,b,c=st.columns(3)
     a.metric('Active reservations',sum(is_active(r['status']) for r in data))
@@ -244,33 +290,26 @@ if page=='Home':
     c.metric('Today planned',sum(bool(r['start'] and r['start'].date()==now.date()) for r in data))
     st.subheader('Upcoming bookings')
     show_table(sorted([r for r in data if r['start'] and r['start']>=now and is_active(r['status'])],key=lambda r:r['start'])[:20])
+    confirmed=[r for r in data if r['status']=='Confirmed']
+    arrived=[r for r in confirmed if r['arrival']]
+    ontime=[r for r in arrived if r['start'] and r['arrival']<=r['start']+timedelta(minutes=15)]
+    past=[r for r in confirmed if r['start'] and r['start']+timedelta(hours=1)<now]
+    durations=[(r['departure']-r['arrival']).total_seconds()/60 for r in arrived if r['departure'] and r['departure']>=r['arrival']]
+    a,b,c,d=st.columns(4)
+    a.metric('Confirmed',len(confirmed))
+    b.metric('On-time of arrived',f'{len(ontime)/len(arrived):.0%}' if arrived else 'N/A')
+    c.metric('No-show past slots',sum(not r['arrival'] for r in past))
+    d.metric('Avg turnaround',f'{sum(durations)/len(durations):.0f} min' if durations else 'N/A')
+    st.caption('On-time means arrival within 15 minutes after booked start.')
+    if data:
+        frame=pd.DataFrame(data)
+        st.bar_chart(frame.groupby('department').size())
+        dated=frame[frame['start'].notna()].copy()
+        if not dated.empty:
+            dated['Day']=dated['start'].apply(lambda x:x.date())
+            st.bar_chart(dated.groupby('Day').size())
 
 elif page=='Book transport':
-    import hmac
-    if not st.session_state.get('booking_department'):
-        st.subheader('Department access')
-        st.caption('Enter your department access code to open the booking form.')
-        with st.form('booking_department_access'):
-            selected_department=st.selectbox('Department', ['Production', 'Purchasing'])
-            access_code=st.text_input('Department access code', type='password')
-            unlock=st.form_submit_button('Access booking form')
-        if unlock:
-            key='PRODUCTION_PIN' if selected_department=='Production' else 'PURCHASING_PIN'
-            expected=config(key)
-            if not expected:
-                st.error(f'{key} is not configured in Streamlit Secrets.')
-            elif hmac.compare_digest(access_code, expected):
-                st.session_state['booking_department']=selected_department
-                st.rerun()
-            else:
-                st.error('Invalid department access code.')
-        st.stop()
-    dept=st.session_state['booking_department']
-    col1,col2=st.columns([4,1])
-    col1.success(f'Booking access: {dept}')
-    if col2.button('Change department / lock'):
-        st.session_state.pop('booking_department',None)
-        st.rerun()
     st.info('Choose an arrival date and start time to retrieve current bookings from monday.com. Each booking reserves one hour, with a maximum of three overlapping reservations.')
     # Date and time must be OUTSIDE st.form: Streamlit forms only send changed values on submit.
     a,b=st.columns(2)
@@ -320,7 +359,8 @@ elif page=='Book transport':
     user_lookup={str(u['id']):u for u in monday_users}
     with st.form('booking'):
         a,b=st.columns(2)
-        a.text_input('Department', value=dept, disabled=True)
+        dept=a.selectbox('Department',['Production','Purchasing']) if role in ('Scheduler','Admin') else role
+        if role in ('Production','Purchasing'):a.text_input('Department',value=dept,disabled=True)
         mode=b.selectbox('Transport mode',['Road Tanker','ISO Tank','Container','Flexibag','Truck'])
         vehicle=a.text_input('Vehicle number')
         transporter=b.text_input('Transporter company')
@@ -361,38 +401,69 @@ elif page=='Book transport':
             except RuntimeError as exc:st.error(str(exc))
 
 elif page=='Slot calendar':
-    day=st.date_input('Calendar date',now.date())
-    grid=[]
-    for h in range(9,22):
-        for m in [0,15,30,45]:
-            if h==21 and m>0:continue
-            tick=datetime.combine(day,time(h,m),TZ)
-            matching=[r for r in data if is_active(r['status']) and r['start'] and r['start']<=tick<r['start']+timedelta(hours=1)]
-            grid.append({'Time':tick.strftime('%H:%M'),'Occupied':len(matching),'Remaining':max(0,3-len(matching)),
-                         'Vehicles':', '.join(r['vehicle'] or r['name'] for r in matching)})
-    st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
-    show_table(sorted([r for r in data if r['start'] and r['start'].date()==day],key=lambda r:r['start']))
+    view=st.radio('View',['Day','Week','Month'],horizontal=True)
+    chosen=st.date_input('Reference date',now.date(),key='calendar_date')
+    def active_at(t):
+        return [r for r in data if is_active(r['status']) and r['start'] and r['start']<=t<r['start']+timedelta(hours=1)]
+    def daily_peak(d):
+        return max(len(active_at(datetime.combine(d,time(h,m),TZ))) for h in range(9,22) for m in (0,15,30,45) if h!=21 or m==0)
+    if view=='Day':
+        grid=[]
+        for h in range(9,22):
+            for m in (0,15,30,45):
+                if h==21 and m>0:continue
+                tick=datetime.combine(chosen,time(h,m),TZ)
+                matching=active_at(tick)
+                grid.append({'Time':tick.strftime('%H:%M'),'Occupied':len(matching),'Remaining':max(0,3-len(matching)),
+                             'Vehicles':', '.join(r['vehicle'] or r['name'] for r in matching)})
+        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
+        show_table(sorted([r for r in data if r['start'] and r['start'].date()==chosen],key=lambda r:r['start']))
+    elif view=='Week':
+        monday=chosen-timedelta(days=chosen.weekday())
+        days=[monday+timedelta(days=i) for i in range(7)]
+        st.caption(f'Week of {monday:%d %b %Y}. Cells show concurrent occupancy / 3.')
+        grid=[]
+        for h in range(9,22):
+            for m in (0,15,30,45):
+                if h==21 and m>0:continue
+                entry={'Time':f'{h:02d}:{m:02d}'}
+                for d in days:
+                    entry[d.strftime('%a %d %b')]=f'{len(active_at(datetime.combine(d,time(h,m),TZ)))}/3'
+                grid.append(entry)
+        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True,height=650)
+        st.dataframe(pd.DataFrame([{'Date':d.strftime('%a %d %b'),
+                   'Bookings':sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data),
+                   'Peak concurrent':daily_peak(d)} for d in days]),hide_index=True,use_container_width=True)
+    else:
+        first=chosen.replace(day=1)
+        st.subheader(first.strftime('%B %Y'))
+        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(first.year,first.month):
+            columns=st.columns(7)
+            for idx,d in enumerate(week):
+                if d.month!=first.month:
+                    columns[idx].caption(d.strftime('%d %b'))
+                    continue
+                count=sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data)
+                columns[idx].metric(d.strftime('%a %d'),f'{count} bookings',f'Peak {daily_peak(d)}/3',delta_color='off')
+        st.caption('Monthly summary of booking counts and maximum concurrent occupancy.')
 
 elif page=='My bookings':
-    st.caption('Find bookings assigned to a monday.com Requestor. Without sign-in, this lookup does not verify identity.')
-    if not cols.get('requestor'):
-        st.error('The existing Requestor column was not found on the board.')
+    st.caption('Select an active monday.com Requestor. Shared role codes do not verify personal identity.')
+    if not cols.get('requestor'):st.error('Requestor column is missing from the board.')
     else:
-        email=st.text_input('Enter requestor email').strip().casefold()
-        if email:
-            try:
-                users=load_monday_users()
-                matches=[u for u in users if (u.get('email') or '').strip().casefold()==email]
-                if not matches:
-                    st.info('No monday.com user matches that email.')
-                elif cols['requestor']['type']=='people':
-                    user_ids={str(u['id']) for u in matches}
-                    show_table([r for r in data if r['requestor_ids'] & user_ids])
+        try:
+            users=load_monday_users()
+            lookup={str(u['id']):u for u in users}
+            if not lookup:st.info('No active monday.com users returned.')
+            else:
+                uid=st.selectbox('Requestor',list(lookup),format_func=lambda x:f"{lookup[x]['name']} ({lookup[x].get('email') or 'no email'})")
+                if cols['requestor']['type']=='people':
+                    show_table([r for r in data if uid in r['requestor_ids']])
                 else:
-                    names={u['name'].strip().casefold() for u in matches}
-                    show_table([r for r in data if r['requestor'].strip().casefold() in names])
-            except RuntimeError as exc:
-                st.error(f'Unable to resolve requestor from monday.com: {exc}')
+                    name=lookup[uid]['name'].strip().casefold()
+                    show_table([r for r in data if r['requestor'].strip().casefold()==name])
+        except RuntimeError as exc:st.error(f'Unable to retrieve monday.com users: {exc}')
+
 elif page=='Pending approvals':
     pending=sorted([r for r in data if r['status']=='Submitted'],key=lambda r:r['start'] or now)
     show_table(pending)
@@ -405,7 +476,6 @@ elif page=='Pending approvals':
         action='approve' if a.button('Confirm booking',type='primary') else 'reject' if b.button('Reject booking') else None
         if action:
             if action=='reject' and not remark.strip():st.error('Enter a rejection remark.')
-            elif action=='reject' and not cols.get('remark'):st.error('Add Rejection Remark text column to the board.')
             else:
                 try:
                     _,fresh_cols,raw=load_board(bid);fresh=records(raw,fresh_cols)
@@ -415,8 +485,13 @@ elif page=='Pending approvals':
                         st.error('Booking time invalid or capacity exceeded.')
                     else:
                         changes={'status':'Confirmed' if action=='approve' else 'Rejected','bay':bay}
-                        if remark.strip():changes['remark']=remark.strip()
-                        update(bid,item_id,values(fresh_cols,changes));st.success('Decision saved.');st.rerun()
+                        update(bid,item_id,values(fresh_cols,changes))
+                        if action=='reject':
+                            try:post_rejection(item_id,remark.strip())
+                            except RuntimeError as exc:
+                                st.error(f'Status changed to Rejected but monday.com update failed: {exc}. Add the reason manually.')
+                                st.stop()
+                        st.success('Decision saved.');st.rerun()
                 except RuntimeError as exc:st.error(str(exc))
 
 elif page=="Today's arrivals":
@@ -437,24 +512,4 @@ elif page=="Today's arrivals":
                     if action=='departure' and cols.get('delivery'):changes['delivery']='Completed'
                     update(bid,item_id,values(cols,changes));st.success('Timestamp recorded.');st.rerun()
                 except RuntimeError as exc:st.error(str(exc))
-
-elif page=='Dashboard':
-    confirmed=[r for r in data if r['status']=='Confirmed']
-    arrived=[r for r in confirmed if r['arrival']]
-    ontime=[r for r in arrived if r['start'] and r['arrival']<=r['start']+timedelta(minutes=15)]
-    past=[r for r in confirmed if r['start'] and r['start']+timedelta(hours=1)<now]
-    durations=[(r['departure']-r['arrival']).total_seconds()/60 for r in arrived if r['departure'] and r['departure']>=r['arrival']]
-    a,b,c,d=st.columns(4)
-    a.metric('Confirmed',len(confirmed))
-    b.metric('On-time of arrived',f'{len(ontime)/len(arrived):.0%}' if arrived else 'N/A')
-    c.metric('No-show past slots',sum(not r['arrival'] for r in past))
-    d.metric('Avg turnaround',f'{sum(durations)/len(durations):.0f} min' if durations else 'N/A')
-    st.caption('On-time means arrival within 15 minutes after booked start. Missing timestamps are excluded from turnaround.')
-    if data:
-        frame=pd.DataFrame(data)
-        st.bar_chart(frame.groupby('department').size())
-        dated=frame[frame['start'].notna()].copy()
-        if not dated.empty:
-            dated['Day']=dated['start'].apply(lambda x:x.date())
-            st.bar_chart(dated.groupby('Day').size())
 
