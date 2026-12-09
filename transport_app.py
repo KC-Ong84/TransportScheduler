@@ -82,16 +82,39 @@ def graphql(query,variables=None):
 
 
 def load_monday_users():
-    """Read account users; retain monday user IDs for People-column writes."""
+    """Active, enabled, non-view-only, non-guest users."""
     users=[]
     page=1
     while True:
-        batch=graphql('query($page:Int!){users(limit:200,page:$page,status:[ACTIVE]){id name email}}',{'page':page})['users']
-        users.extend(batch)
+        query=('query($page:Int!){users(limit:200,page:$page,status:[ACTIVE])'
+               '{id name email enabled is_view_only is_guest}}')
+        batch=graphql(query,{'page':page})['users']
+        users.extend(u for u in batch if u.get('enabled') is True
+                     and u.get('is_view_only') is False and u.get('is_guest') is False)
         if len(batch)<200:break
         page+=1
         if page>50:raise RuntimeError('User directory exceeds safe pagination limit.')
     return sorted(users,key=lambda u:(u['name'].casefold(),str(u['id'])))
+
+
+def requestor_users_for(role,department,users):
+    """Intersect eligible users with live monday.com team memberships."""
+    if role in ('Scheduler','Admin'):
+        return users
+    # The team list in the screenshot has two GAP Production Team variants.
+    # Match both variants by their common prefix; Procurement matches exactly.
+    response=graphql('query{teams{id name users{id}}}')
+    teams=response.get('teams') or []
+    if department=='Purchasing':
+        selected=[t for t in teams if t['name'].strip().casefold()=='gap procurement team']
+    elif department=='Production':
+        selected=[t for t in teams if t['name'].strip().casefold().startswith('gap production team -')]
+    else:
+        raise RuntimeError('Unsupported booking department for team filtering.')
+    if not selected:
+        raise RuntimeError(f'No matching monday.com team found for {department}. Check the team names.')
+    member_ids={str(member['id']) for team in selected for member in (team.get('users') or [])}
+    return [u for u in users if str(u['id']) in member_ids]
 
 
 def load_board(board_id):
@@ -378,19 +401,23 @@ elif page=='Book transport':
     if st.button('Refresh availability from monday.com',key='refresh_capacity'):
         st.rerun()
     st.divider()
+    if role in ('Scheduler','Admin'):
+        dept=st.selectbox('Booking department',['Production','Purchasing'],key='booking_department')
+    else:
+        dept=role
+        st.caption(f'Booking department: {dept}')
     try:
-        monday_users=load_monday_users()
+        monday_users=requestor_users_for(role,dept,load_monday_users())
     except RuntimeError as exc:
-        st.error(f'Unable to retrieve monday.com user list: {exc}')
+        st.error(f'Unable to retrieve permitted monday.com requestors: {exc}')
         st.stop()
     if not monday_users:
-        st.error('No eligible monday.com users returned. Requestor selection is required.')
+        st.error('No eligible active requestors in the selected monday.com team(s). Submission is disabled.')
         st.stop()
     user_lookup={str(u['id']):u for u in monday_users}
     with st.form('booking'):
         a,b=st.columns(2)
-        dept=a.selectbox('Department',['Production','Purchasing']) if role in ('Scheduler','Admin') else role
-        if role in ('Production','Purchasing'):a.text_input('Department',value=dept,disabled=True)
+        a.text_input('Department',value=dept,disabled=True)
         mode=b.selectbox('Transport mode',['Road Tanker','ISO Tank','Container','Flexibag','Truck'])
         vehicle=a.text_input('Vehicle number')
         transporter=b.text_input('Transporter company')
