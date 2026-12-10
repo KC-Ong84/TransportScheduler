@@ -1,4 +1,4 @@
-"""Transport Scheduler App Streamlit app. monday.com is the system of record.
+"""Incoming Transport Streamlit app. monday.com is the system of record.
 No login/database. Restricted actions require shared PINs; capacity is best effort.
 """
 import json
@@ -28,40 +28,61 @@ ROLE_PAGES = {
  'Gate':["Today's arrivals"],
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
-st.set_page_config(page_title='Transport Scheduler App',page_icon='🚚',layout='wide')
+st.set_page_config(page_title='GAP Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
 /* Accessible light app with strong navy navigation contrast. */
-.stApp {background:#f4f7fb; color:#18283c;}
-[data-testid="stSidebar"] {background:#17243a;}
+.stApp {background:#f7f9fc; color:#1C234A;}
+[data-testid="stSidebar"] {background:#1C234A;}
 [data-testid="stSidebar"] h1,
 [data-testid="stSidebar"] p,
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {color:#f8fafc !important;}
 /* Sidebar controls: dark background + white text, never white-on-white. */
 [data-testid="stSidebar"] div.stButton > button {
-  background:#263c5b !important; color:#ffffff !important;
-  border:1px solid #6683a8 !important; border-radius:10px !important;
+  background:#303e70 !important; color:#ffffff !important;
+  border:1px solid #8d9cc2 !important; border-radius:10px !important;
   min-height:42px; font-weight:600 !important;
 }
 [data-testid="stSidebar"] div.stButton > button * {color:#ffffff !important;}
 [data-testid="stSidebar"] div.stButton > button:hover {
-  background:#34577f !important; border-color:#9bc2ef !important;
+  background:#455994 !important; border-color:#F5821F !important;
 }
 [data-testid="stSidebar"] div.stButton > button:focus-visible {
-  outline:3px solid #f8cc64 !important; outline-offset:2px;
+  outline:3px solid #F5821F !important; outline-offset:2px;
 }
 /* Consistent contrast for inputs, tables and action buttons. */
-.stApp [data-testid="stWidgetLabel"] p {color:#20344e !important; font-weight:500;}
-.stApp input, .stApp textarea {color:#14263c !important;}
-.stApp div[data-baseweb="select"] > div {color:#14263c !important;}
-.stApp [data-testid="stMetricValue"] {color:#132840 !important;}
+.stApp [data-testid="stWidgetLabel"] p {color:#1C234A !important; font-weight:500;}
+.stApp input, .stApp textarea {color:#1C234A !important;}
+.stApp div[data-baseweb="select"] > div {color:#1C234A !important;}
+.stApp [data-testid="stMetricValue"] {color:#1C234A !important;}
 .stApp div.stButton > button[kind="primary"],
 .stApp button[data-testid="stBaseButton-primary"] {
-  background:#1464a5 !important; color:#fff !important; border-color:#1464a5 !important;
+  background:#1C234A !important; color:#fff !important; border-color:#1C234A !important;
 }
 .stApp div.stButton > button[kind="primary"] *,
 .stApp button[data-testid="stBaseButton-primary"] * {color:#fff !important;}
 .block-container {max-width:1450px; padding-top:1.6rem;}
+/* Gulf orange accent: dividers, tabs, active navigation and primary hover. */
+.stApp h1,.stApp h2,.stApp h3 {color:#1C234A;}
+.stApp [data-testid="stSidebar"] h1 {color:#ffffff !important;}
+.stApp [data-testid="stSidebar"] hr {border-color:#F5821F;opacity:.8;}
+.stApp [data-testid="stTabs"] button[aria-selected="true"] {color:#1C234A !important;border-bottom-color:#F5821F !important;}
+.stApp button[data-testid="stBaseButton-primary"]:hover {background:#33427a !important;border-color:#F5821F !important;}
+.stApp [data-testid="stSidebar"] button:focus-visible {outline:3px solid #F5821F !important;}
 </style>""",unsafe_allow_html=True)
+
+
+GAP_LOGO_URL = 'https://assets.gulfoilltd.com/apac/gulf-logo_0.png?VersionId=5ExLK8.gQw3WQd6sPycQ7OU_B49t5orF'
+
+
+def brand_header(sidebar=False):
+    from pathlib import Path
+    local=Path(__file__).with_name('gap_logo.png')
+    if local.is_file():
+        st.image(str(local),width=125 if sidebar else 170)
+    else:
+        # Official Gulf Asia-Pacific site asset; upload gap_logo.png to GitHub
+        # to avoid dependence on remote image availability.
+        st.image(GAP_LOGO_URL,width=125 if sidebar else 170)
 
 
 def config(key):
@@ -80,6 +101,7 @@ def graphql(query,variables=None):
     if result.get('errors'): raise RuntimeError('; '.join(e.get('message','API error') for e in result['errors']))
     return result['data']
 
+
 @st.cache_data(show_spinner=False)
 def load_monday_users():
     """Active, enabled, non-view-only, non-guest users."""
@@ -95,9 +117,11 @@ def load_monday_users():
         if page>50:raise RuntimeError('User directory exceeds safe pagination limit.')
     return sorted(users,key=lambda u:(u['name'].casefold(),str(u['id'])))
 
+
 @st.cache_data(show_spinner=False)
 def load_monday_teams():
     return graphql('query{teams{id name users{id}}}').get('teams') or []
+
 
 def requestor_users_for(role,department,users):
     """Intersect eligible users with live monday.com team memberships."""
@@ -258,11 +282,17 @@ def post_rejection(item_id,reason):
                    {'id':str(item_id),'body':body})['create_update']
 
 
-def show_table(rows):
+def show_table(rows, include_requestor=False):
     if not rows:st.info('No matching bookings.');return
-    st.dataframe(pd.DataFrame([{'Booking':r['name'],'Start':r['start'].strftime('%d %b %Y %H:%M') if r['start'] else 'Missing',
-        'Status':r['status'],'Department':r['department'],'Vehicle':r['vehicle'],'Transporter':r['transporter'],
-        'Bay':r['bay'],'ID':r['id']} for r in rows]),hide_index=True,use_container_width=True)
+    table_rows=[]
+    for r in rows:
+        entry={'Booking':r['name'],'Start':r['start'].strftime('%d %b %Y %H:%M') if r['start'] else 'Missing',
+               'Status':r['status'],'Department':r['department'],'Vehicle':r['vehicle'],
+               'Transporter':r['transporter'],'Bay':r['bay'],'ID':r['id']}
+        if include_requestor:
+            entry={'Booking':entry.pop('Booking'),'Requestor':r.get('requestor',''),**entry}
+        table_rows.append(entry)
+    st.dataframe(pd.DataFrame(table_rows),hide_index=True,use_container_width=True)
 
 
 def go(target):
@@ -277,8 +307,9 @@ def logout():
 
 
 def login():
-    st.title('Transport Scheduler App')
-    st.subheader('Select Login Role')
+    brand_header()
+    st.title('GAP Transport Scheduler App')
+    st.subheader('Role access')
     with st.form('login_form'):
         choice=st.selectbox('Department / role',list(ROLE_KEYS))
         code=st.text_input('Access code',type='password')
@@ -296,20 +327,6 @@ def login():
     st.stop()
 
 
-def calendar_access(role):
-    if role in ('Scheduler','Admin') or st.session_state.get('calendar_unlocked'):return
-    expected=config('SCHEDULER_PIN')
-    if not expected:
-        st.error('SCHEDULER_PIN is missing.');st.stop()
-    st.info('Slot calendar requires the Scheduler code.')
-    with st.form('calendar_access'):
-        code=st.text_input('Scheduler code',type='password')
-        submit=st.form_submit_button('Unlock')
-    if submit:
-        if hmac.compare_digest(code,expected):
-            st.session_state['calendar_unlocked']=True;st.rerun()
-        else:st.error('Incorrect Scheduler code.')
-    st.stop()
 
 
 if 'role' not in st.session_state:login()
@@ -321,7 +338,8 @@ if page not in allowed:
     if page not in allowed:page=allowed[0]
     st.session_state['current_page']=page
 with st.sidebar:
-    st.title('Transport Scheduler App')
+    brand_header(sidebar=True)
+    st.markdown('**GAP Transport Scheduler App**')
     st.caption('Role: '+role)
     for target in allowed:
         st.button(('● ' if page==target else '')+target,key='nav_'+target,
@@ -334,7 +352,8 @@ with st.sidebar:
         load_monday_teams.clear()
         st.rerun()
     st.button('Log out',on_click=logout)
-          
+# Calendar visibility and data detail are controlled by the role login.
+
 bid=config('MONDAY_BOARD_ID')
 try:
     board,cols,items=cached_board(bid)
@@ -552,7 +571,7 @@ elif page=='My bookings':
 
 elif page=='Pending approvals':
     pending=sorted([r for r in data if r['status']=='Submitted'],key=lambda r:r['start'] or now)
-    show_table(pending)
+    show_table(pending,include_requestor=True)
     if pending:
         item_id=st.selectbox('Select booking',[r['id'] for r in pending],format_func=lambda i:next(f'{r["name"]} · {r["vehicle"]}' for r in pending if r['id']==i))
         selected=next(r for r in pending if r['id']==item_id)
