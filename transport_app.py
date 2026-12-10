@@ -1,4 +1,4 @@
-"""Incoming Transport Streamlit app. monday.com is the system of record.
+"""Transport Scheduler App Streamlit app. monday.com is the system of record.
 No login/database. Restricted actions require shared PINs; capacity is best effort.
 """
 import json
@@ -28,7 +28,7 @@ ROLE_PAGES = {
  'Gate':["Today's arrivals"],
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
-st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
+st.set_page_config(page_title='Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
 /* Accessible light app with strong navy navigation contrast. */
 .stApp {background:#f4f7fb; color:#18283c;}
@@ -80,7 +80,6 @@ def graphql(query,variables=None):
     if result.get('errors'): raise RuntimeError('; '.join(e.get('message','API error') for e in result['errors']))
     return result['data']
 
-
 @st.cache_data(show_spinner=False)
 def load_monday_users():
     """Active, enabled, non-view-only, non-guest users."""
@@ -96,11 +95,9 @@ def load_monday_users():
         if page>50:raise RuntimeError('User directory exceeds safe pagination limit.')
     return sorted(users,key=lambda u:(u['name'].casefold(),str(u['id'])))
 
-
 @st.cache_data(show_spinner=False)
 def load_monday_teams():
     return graphql('query{teams{id name users{id}}}').get('teams') or []
-
 
 def requestor_users_for(role,department,users):
     """Intersect eligible users with live monday.com team memberships."""
@@ -280,8 +277,8 @@ def logout():
 
 
 def login():
-    st.title('Incoming Transport')
-    st.subheader('Role access')
+    st.title('Transport Scheduler App')
+    st.subheader('Select Login Role')
     with st.form('login_form'):
         choice=st.selectbox('Department / role',list(ROLE_KEYS))
         code=st.text_input('Access code',type='password')
@@ -324,7 +321,7 @@ if page not in allowed:
     if page not in allowed:page=allowed[0]
     st.session_state['current_page']=page
 with st.sidebar:
-    st.title('Incoming Transport')
+    st.title('Transport Scheduler App')
     st.caption('Role: '+role)
     for target in allowed:
         st.button(('● ' if page==target else '')+target,key='nav_'+target,
@@ -337,8 +334,7 @@ with st.sidebar:
         load_monday_teams.clear()
         st.rerun()
     st.button('Log out',on_click=logout)
-if page=='Slot calendar':calendar_access(role)
-
+          
 bid=config('MONDAY_BOARD_ID')
 try:
     board,cols,items=cached_board(bid)
