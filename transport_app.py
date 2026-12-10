@@ -1,4 +1,4 @@
-"""Transport Scheduler Streamlit app. monday.com is the system of record.
+"""Incoming Transport Streamlit app. monday.com is the system of record.
 No login/database. Restricted actions require shared PINs; capacity is best effort.
 """
 import json
@@ -28,7 +28,7 @@ ROLE_PAGES = {
  'Gate':["Today's arrivals"],
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
-st.set_page_config(page_title='Transport Scheduler App',page_icon='🚚',layout='wide')
+st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
 st.markdown("""<style>
 /* Accessible light app with strong navy navigation contrast. */
 .stApp {background:#f4f7fb; color:#18283c;}
@@ -280,8 +280,8 @@ def logout():
 
 
 def login():
-    st.title('GAP Transport Scheduler Application')
-    st.subheader('Select login role')
+    st.title('Incoming Transport')
+    st.subheader('Role access')
     with st.form('login_form'):
         choice=st.selectbox('Department / role',list(ROLE_KEYS))
         code=st.text_input('Access code',type='password')
@@ -324,7 +324,7 @@ if page not in allowed:
     if page not in allowed:page=allowed[0]
     st.session_state['current_page']=page
 with st.sidebar:
-    st.title('Transport Scheduler')
+    st.title('Incoming Transport')
     st.caption('Role: '+role)
     for target in allowed:
         st.button(('● ' if page==target else '')+target,key='nav_'+target,
@@ -540,9 +540,11 @@ elif page=='My bookings':
     if not cols.get('requestor'):st.error('Requestor column is missing from the board.')
     else:
         try:
-            users=load_monday_users()
+            # Match Book transport: role-scoped team membership for bookers,
+            # unrestricted active-user directory for Scheduler and Admin.
+            users=requestor_users_for(role, role if role in ('Production','Purchasing') else 'Production', load_monday_users())
             lookup={str(u['id']):u for u in users}
-            if not lookup:st.info('No active monday.com users returned.')
+            if not lookup:st.info('No eligible requestors in your monday.com team(s).')
             else:
                 uid=st.selectbox('Requestor',list(lookup),format_func=lambda x:f"{lookup[x]['name']} ({lookup[x].get('email') or 'no email'})")
                 if cols['requestor']['type']=='people':
@@ -550,7 +552,7 @@ elif page=='My bookings':
                 else:
                     name=lookup[uid]['name'].strip().casefold()
                     show_table([r for r in data if r['requestor'].strip().casefold()==name])
-        except RuntimeError as exc:st.error(f'Unable to retrieve monday.com users: {exc}')
+        except RuntimeError as exc:st.error(f'Unable to retrieve permitted monday.com requestors: {exc}')
 
 elif page=='Pending approvals':
     pending=sorted([r for r in data if r['status']=='Submitted'],key=lambda r:r['start'] or now)
