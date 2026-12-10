@@ -60,7 +60,14 @@ st.markdown("""<style>
 }
 .stApp div.stButton > button[kind="primary"] *,
 .stApp button[data-testid="stBaseButton-primary"] * {color:#fff !important;}
-.block-container {max-width:1450px; padding-top:1.6rem;}
+/* Keep the full logo below the Streamlit header toolbar. */
+[data-testid="stAppViewContainer"] .block-container {
+  max-width:1450px;
+  padding-top:5rem !important;
+}
+@media (max-width:640px) {
+  [data-testid="stAppViewContainer"] .block-container {padding-top:4.5rem !important;}
+}
 /* Gulf orange accent: dividers, tabs, active navigation and primary hover. */
 .stApp h1,.stApp h2,.stApp h3 {color:#1C234A;}
 .stApp [data-testid="stSidebar"] h1 {color:#ffffff !important;}
