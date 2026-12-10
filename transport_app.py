@@ -28,7 +28,7 @@ ROLE_PAGES = {
  'Gate':["Today's arrivals"],
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
-st.set_page_config(page_title='Transport Scheduler Application',page_icon='🚚',layout='wide')
+st.set_page_config(page_title='Incoming Transport',page_icon='🚚',layout='wide')
 st.markdown("""<style>
 /* Accessible light app with strong navy navigation contrast. */
 .stApp {background:#f4f7fb; color:#18283c;}
@@ -81,6 +81,7 @@ def graphql(query,variables=None):
     return result['data']
 
 
+@st.cache_data(show_spinner=False)
 def load_monday_users():
     """Active, enabled, non-view-only, non-guest users."""
     users=[]
@@ -96,14 +97,18 @@ def load_monday_users():
     return sorted(users,key=lambda u:(u['name'].casefold(),str(u['id'])))
 
 
+@st.cache_data(show_spinner=False)
+def load_monday_teams():
+    return graphql('query{teams{id name users{id}}}').get('teams') or []
+
+
 def requestor_users_for(role,department,users):
     """Intersect eligible users with live monday.com team memberships."""
     if role in ('Scheduler','Admin'):
         return users
     # The team list in the screenshot has two GAP Production Team variants.
     # Match both variants by their common prefix; Procurement matches exactly.
-    response=graphql('query{teams{id name users{id}}}')
-    teams=response.get('teams') or []
+    teams=load_monday_teams()
     if department=='Purchasing':
         selected=[t for t in teams if t['name'].strip().casefold()=='gap procurement team']
     elif department=='Production':
@@ -114,6 +119,11 @@ def requestor_users_for(role,department,users):
         raise RuntimeError(f'No matching monday.com team found for {department}. Check the team names.')
     member_ids={str(member['id']) for team in selected for member in (team.get('users') or [])}
     return [u for u in users if str(u['id']) in member_ids]
+
+
+@st.cache_data(ttl=30,show_spinner=False)
+def cached_board(board_id):
+    return load_board(board_id)
 
 
 def load_board(board_id):
@@ -270,7 +280,7 @@ def logout():
 
 
 def login():
-    st.title('Transport Scheduler App')
+    st.title('Incoming Transport')
     st.subheader('Role access')
     with st.form('login_form'):
         choice=st.selectbox('Department / role',list(ROLE_KEYS))
@@ -314,17 +324,24 @@ if page not in allowed:
     if page not in allowed:page=allowed[0]
     st.session_state['current_page']=page
 with st.sidebar:
-    st.title('Transport Scheduler App')
+    st.title('Incoming Transport')
     st.caption('Role: '+role)
     for target in allowed:
         st.button(('● ' if page==target else '')+target,key='nav_'+target,
                   on_click=go,args=(target,),use_container_width=True)
-    if st.button('Refresh bookings'):st.rerun()
+    if st.button('Refresh bookings'):
+        cached_board.clear()
+        st.rerun()
+    if role=='Admin' and st.button('Refresh user directory / teams'):
+        load_monday_users.clear()
+        load_monday_teams.clear()
+        st.rerun()
     st.button('Log out',on_click=logout)
+if page=='Slot calendar':calendar_access(role)
 
 bid=config('MONDAY_BOARD_ID')
 try:
-    board,cols,items=load_board(bid)
+    board,cols,items=cached_board(bid)
     data=records(items,cols)
 except RuntimeError as exc:
     st.error(str(exc));st.stop()
@@ -371,7 +388,7 @@ elif page=='Book transport':
     end=start+timedelta(hours=1)
     # Every selection change reruns this script and fetches a fresh board snapshot.
     try:
-        _,availability_cols,availability_items=load_board(bid)
+        _,availability_cols,availability_items=board,cols,items
         availability_rows=records(availability_items,availability_cols)
     except RuntimeError as exc:
         st.error(f'Unable to check live capacity: {exc}')
@@ -451,6 +468,7 @@ elif page=='Book transport':
                         elif fresh_cols['requestor']['type'] in ('text','long_text'):
                             fields['requestor']=requester.strip()
                     result=create(bid,name.strip(),values(fresh_cols,fields))
+                    cached_board.clear()
                     st.success(f'Booking submitted: {result["id"]}')
                     if result.get('url'):st.link_button('Open booking in monday.com',result['url'])
             except RuntimeError as exc:st.error(str(exc))
@@ -556,6 +574,7 @@ elif page=='Pending approvals':
                     else:
                         changes={'status':'Confirmed' if action=='approve' else 'Rejected','bay':bay}
                         update(bid,item_id,values(fresh_cols,changes))
+                        cached_board.clear()
                         if action=='reject':
                             try:post_rejection(item_id,remark.strip())
                             except RuntimeError as exc:
@@ -580,6 +599,6 @@ elif page=="Today's arrivals":
                 try:
                     changes={action:datetime.now(TZ)}
                     if action=='departure' and cols.get('delivery'):changes['delivery']='Completed'
-                    update(bid,item_id,values(cols,changes));st.success('Timestamp recorded.');st.rerun()
+                    update(bid,item_id,values(cols,changes));cached_board.clear();st.success('Timestamp recorded.');st.rerun()
                 except RuntimeError as exc:st.error(str(exc))
 
