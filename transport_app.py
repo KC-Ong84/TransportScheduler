@@ -281,7 +281,7 @@ def logout():
 
 def login():
     st.title('GAP Transport Scheduler Application')
-    st.subheader('Role access')
+    st.subheader('Select login role')
     with st.form('login_form'):
         choice=st.selectbox('Department / role',list(ROLE_KEYS))
         code=st.text_input('Access code',type='password')
