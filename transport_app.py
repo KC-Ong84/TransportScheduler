@@ -162,7 +162,7 @@ def cached_board(board_id):
 
 def load_board(board_id):
     if not str(board_id).isdigit(): raise RuntimeError('Set numeric MONDAY_BOARD_ID in Secrets.')
-    q='''query($ids:[ID!]){boards(ids:$ids){name columns{id title type} items_page(limit:500){cursor items{id name url column_values{id text value}}}}}'''
+    q='''query($ids:[ID!]){boards(ids:$ids){name columns{id title type settings} items_page(limit:500){cursor items{id name url column_values{id text value}}}}}'''
     boards=graphql(q,{'ids':[str(board_id)]})['boards']
     if not boards: raise RuntimeError('Board not found or API token lacks permission.')
     board=boards[0]; page=board['items_page']; items=list(page['items'])
@@ -172,6 +172,24 @@ def load_board(board_id):
     cols={c['title'].strip().casefold():c for c in board['columns']}
     mapped={key:cols.get(title.casefold()) for key,title in FIELDS.items()}
     return board,mapped,items
+
+
+def location_options(column):
+    """Read allowed labels from monday.com dropdown/status column settings."""
+    if not column or column.get('type') not in ('dropdown','status'):
+        return []
+    settings=column.get('settings') or {}
+    if isinstance(settings,str):
+        try:settings=json.loads(settings)
+        except ValueError:return []
+    if not isinstance(settings,dict):return []
+    labels=settings.get('labels',{})
+    if isinstance(labels,dict):
+        return list(dict.fromkeys(str(v).strip() for v in labels.values() if str(v).strip()))
+    if isinstance(labels,list):
+        return list(dict.fromkeys(str(v.get('label') or v.get('name') or '').strip()
+            for v in labels if isinstance(v,dict) and (v.get('label') or v.get('name'))))
+    return []
 
 
 def cell(item,col):
@@ -751,12 +769,31 @@ elif page=='Pending approvals':
     if pending:
         item_id=st.selectbox('Select booking',[r['id'] for r in pending],format_func=lambda i:next(f'{r["name"]} · {r["vehicle"]}' for r in pending if r['id']==i))
         selected=next(r for r in pending if r['id']==item_id)
-        bay=st.text_input('Assigned bay / area',selected['bay'])
+        bay_col=cols.get('bay')
+        bay_options=location_options(bay_col)
+        if bay_options:
+            # Preserve the existing location when it is still a valid option.
+            # Explicitly allow an unassigned location for rejection.
+            options=['']+bay_options
+            current=selected['bay'].strip()
+            if current and current not in bay_options:
+                st.warning('Previously assigned location is not among the current monday.com options. Choose a valid location.')
+            bay=st.selectbox('Assigned location',options,
+                index=options.index(current) if current in options else 0,
+                format_func=lambda x:x if x else 'Select a location',
+                key=f'assigned_location_{item_id}')
+        else:
+            bay=''
+            st.error('Assigned Bay / Area must be a monday.com Dropdown or Status column with configured options. Approval is disabled.')
         remark=st.text_area('Decision remark (mandatory for rejection)')
         a,b=st.columns(2)
         action='approve' if a.button('Confirm booking',type='primary') else 'reject' if b.button('Reject booking') else None
         if action:
-            if action=='reject' and not remark.strip():st.error('Enter a rejection remark.')
+            if action=='approve' and not bay_options:
+                st.error('Cannot approve without configured monday.com location options.')
+            elif action=='approve' and not bay:
+                st.error('Select an assigned location before approving.')
+            elif action=='reject' and not remark.strip():st.error('Enter a rejection remark.')
             else:
                 try:
                     _,fresh_cols,raw=load_board(bid);fresh=records(raw,fresh_cols)
@@ -765,7 +802,15 @@ elif page=='Pending approvals':
                     elif action=='approve' and (not target['start'] or occupied(fresh,target['start'],item_id)>=3):
                         st.error('Booking time invalid or capacity exceeded.')
                     else:
-                        changes={'status':'Confirmed' if action=='approve' else 'Rejected','bay':bay}
+                        # Validate again against fresh monday.com column settings.
+                        fresh_options=location_options(fresh_cols.get('bay'))
+                        if action=='approve' and bay not in fresh_options:
+                            st.error('The location options changed in monday.com. Refresh and select a valid location.')
+                            st.stop()
+                        changes={'status':'Confirmed' if action=='approve' else 'Rejected'}
+                        if action=='approve':
+                            changes['bay']=bay
+                        # Rejecting a booking must not clear or overwrite its location.
                         update(bid,item_id,values(fresh_cols,changes))
                         cached_board.clear()
                         if action=='reject':
