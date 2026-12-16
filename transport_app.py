@@ -162,7 +162,7 @@ def cached_board(board_id):
 
 def load_board(board_id):
     if not str(board_id).isdigit(): raise RuntimeError('Set numeric MONDAY_BOARD_ID in Secrets.')
-    q='''query($ids:[ID!]){boards(ids:$ids){name columns{id title type settings} items_page(limit:500){cursor items{id name url column_values{id text value}}}}}'''
+    q='''query($ids:[ID!]){boards(ids:$ids){name columns{id title type} items_page(limit:500){cursor items{id name url column_values{id text value}}}}}'''
     boards=graphql(q,{'ids':[str(board_id)]})['boards']
     if not boards: raise RuntimeError('Board not found or API token lacks permission.')
     board=boards[0]; page=board['items_page']; items=list(page['items'])
@@ -172,24 +172,6 @@ def load_board(board_id):
     cols={c['title'].strip().casefold():c for c in board['columns']}
     mapped={key:cols.get(title.casefold()) for key,title in FIELDS.items()}
     return board,mapped,items
-
-
-def location_options(column):
-    """Read allowed labels from monday.com dropdown/status column settings."""
-    if not column or column.get('type') not in ('dropdown','status'):
-        return []
-    settings=column.get('settings') or {}
-    if isinstance(settings,str):
-        try:settings=json.loads(settings)
-        except ValueError:return []
-    if not isinstance(settings,dict):return []
-    labels=settings.get('labels',{})
-    if isinstance(labels,dict):
-        return list(dict.fromkeys(str(v).strip() for v in labels.values() if str(v).strip()))
-    if isinstance(labels,list):
-        return list(dict.fromkeys(str(v.get('label') or v.get('name') or '').strip()
-            for v in labels if isinstance(v,dict) and (v.get('label') or v.get('name'))))
-    return []
 
 
 def cell(item,col):
@@ -630,15 +612,24 @@ elif page=='Book transport':
     else:
         dept=role
         st.caption(f'Booking department: {dept}')
-    try:
-        monday_users=requestor_users_for(role,dept,load_monday_users())
-    except RuntimeError as exc:
-        st.error(f'Unable to retrieve permitted monday.com requestors: {exc}')
-        st.stop()
-    if not monday_users:
-        st.error('No eligible active requestors in the selected monday.com team(s). Submission is disabled.')
-        st.stop()
-    user_lookup={str(u['id']):u for u in monday_users}
+    oauth_booker=role in ('Production','Purchasing')
+    if oauth_booker:
+        requestor_id=str(st.session_state.get('oauth_user_id') or '')
+        requester=st.session_state.get('oauth_user_name') or ''
+        if not requestor_id or not requester or not st.session_state.get('oauth_authenticated'):
+            st.error('Verified monday.com identity is required to book transport.')
+            st.stop()
+        user_lookup={requestor_id:{'id':requestor_id,'name':requester,'email':''}}
+    else:
+        try:
+            monday_users=load_monday_users()
+        except RuntimeError as exc:
+            st.error(f'Unable to retrieve permitted monday.com requestors: {exc}')
+            st.stop()
+        if not monday_users:
+            st.error('No eligible active requestors returned. Submission is disabled.')
+            st.stop()
+        user_lookup={str(u['id']):u for u in monday_users}
     with st.form('booking'):
         a,b=st.columns(2)
         a.text_input('Department',value=dept,disabled=True)
@@ -648,14 +639,21 @@ elif page=='Book transport':
         po=st.text_input('PO / container number')
         cargo=st.text_area('Cargo / purpose')
         name=st.text_input('Booking description')
-        requestor_id=st.selectbox('Requestor (monday.com users)',list(user_lookup),
-            format_func=lambda uid:f"{user_lookup[uid]['name']} ({user_lookup[uid].get('email') or 'no email'})")
-        requester=user_lookup[requestor_id]['name']
-        email=user_lookup[requestor_id].get('email') or ''
-        st.caption('Requestor email is taken from the selected monday.com account.')
+        if oauth_booker:
+            st.text_input('Requestor (verified monday.com login)',value=requester,disabled=True)
+            email=''  # OAuth me response is not used as a writable email field.
+        else:
+            requestor_id=st.selectbox('Requestor (monday.com users)',list(user_lookup),
+                format_func=lambda uid:f"{user_lookup[uid]['name']} ({user_lookup[uid].get('email') or 'no email'})")
+            requester=user_lookup[requestor_id]['name']
+            email=user_lookup[requestor_id].get('email') or ''
+            st.caption('Requestor email is taken from the selected monday.com account.')
         submit=st.form_submit_button('Submit booking',type='primary',disabled=(bool(unresolved) or peak>=3 or start<datetime.now(TZ)+timedelta(hours=24)))
     if submit:
-        if not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):
+        if oauth_booker and (not st.session_state.get('oauth_authenticated') or
+                             str(st.session_state.get('oauth_user_id') or '')!=requestor_id):
+            st.error('Your authenticated monday.com session is no longer valid.')
+        elif not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):
             st.error('Complete all required fields.')
         elif start<datetime.now(TZ)+timedelta(hours=24):
             st.error('Book at least 24 hours in advance.')
@@ -745,23 +743,35 @@ elif page=='Slot calendar':
         st.caption('Hourly peak occupancy summary. Historical quarter-hour bookings are included.')
 
 elif page=='My bookings':
-    st.caption('Select an active monday.com Requestor. Shared role codes do not verify personal identity.')
-    if not cols.get('requestor'):st.error('Requestor column is missing from the board.')
+    if not cols.get('requestor'):
+        st.error('Requestor column is missing from the board.')
+    elif role in ('Production','Purchasing'):
+        uid=str(st.session_state.get('oauth_user_id') or '')
+        if not st.session_state.get('oauth_authenticated') or not uid:
+            st.error('Sign in with monday.com to view your bookings.')
+            st.stop()
+        st.caption('Showing bookings assigned to your verified monday.com account.')
+        if cols['requestor']['type']=='people':
+            show_table([r for r in data if uid in r['requestor_ids']])
+        else:
+            st.error('My Bookings requires the monday.com Requestor column to be a People column for reliable identity matching.')
     else:
+        st.caption('Select a requestor to view assigned bookings.')
         try:
-            # Match Book transport: role-scoped team membership for bookers,
-            # unrestricted active-user directory for Scheduler and Admin.
-            users=requestor_users_for(role, role if role in ('Production','Purchasing') else 'Production', load_monday_users())
+            users=load_monday_users()
             lookup={str(u['id']):u for u in users}
-            if not lookup:st.info('No eligible requestors in your monday.com team(s).')
+            if not lookup:
+                st.info('No eligible requestors returned.')
             else:
-                uid=st.selectbox('Requestor',list(lookup),format_func=lambda x:f"{lookup[x]['name']} ({lookup[x].get('email') or 'no email'})")
+                uid=st.selectbox('Requestor',list(lookup),
+                    format_func=lambda x:f"{lookup[x]['name']} ({lookup[x].get('email') or 'no email'})")
                 if cols['requestor']['type']=='people':
                     show_table([r for r in data if uid in r['requestor_ids']])
                 else:
                     name=lookup[uid]['name'].strip().casefold()
                     show_table([r for r in data if r['requestor'].strip().casefold()==name])
-        except RuntimeError as exc:st.error(f'Unable to retrieve permitted monday.com requestors: {exc}')
+        except RuntimeError as exc:
+            st.error(f'Unable to retrieve monday.com requestors: {exc}')
 
 elif page=='Pending approvals':
     pending=sorted([r for r in data if r['status']=='Submitted'],key=lambda r:r['start'] or now)
@@ -769,31 +779,12 @@ elif page=='Pending approvals':
     if pending:
         item_id=st.selectbox('Select booking',[r['id'] for r in pending],format_func=lambda i:next(f'{r["name"]} · {r["vehicle"]}' for r in pending if r['id']==i))
         selected=next(r for r in pending if r['id']==item_id)
-        bay_col=cols.get('bay')
-        bay_options=location_options(bay_col)
-        if bay_options:
-            # Preserve the existing location when it is still a valid option.
-            # Explicitly allow an unassigned location for rejection.
-            options=['']+bay_options
-            current=selected['bay'].strip()
-            if current and current not in bay_options:
-                st.warning('Previously assigned location is not among the current monday.com options. Choose a valid location.')
-            bay=st.selectbox('Assigned location',options,
-                index=options.index(current) if current in options else 0,
-                format_func=lambda x:x if x else 'Select a location',
-                key=f'assigned_location_{item_id}')
-        else:
-            bay=''
-            st.error('Assigned Bay / Area must be a monday.com Dropdown or Status column with configured options. Approval is disabled.')
+        bay=st.text_input('Assigned bay / area',selected['bay'])
         remark=st.text_area('Decision remark (mandatory for rejection)')
         a,b=st.columns(2)
         action='approve' if a.button('Confirm booking',type='primary') else 'reject' if b.button('Reject booking') else None
         if action:
-            if action=='approve' and not bay_options:
-                st.error('Cannot approve without configured monday.com location options.')
-            elif action=='approve' and not bay:
-                st.error('Select an assigned location before approving.')
-            elif action=='reject' and not remark.strip():st.error('Enter a rejection remark.')
+            if action=='reject' and not remark.strip():st.error('Enter a rejection remark.')
             else:
                 try:
                     _,fresh_cols,raw=load_board(bid);fresh=records(raw,fresh_cols)
@@ -802,15 +793,7 @@ elif page=='Pending approvals':
                     elif action=='approve' and (not target['start'] or occupied(fresh,target['start'],item_id)>=3):
                         st.error('Booking time invalid or capacity exceeded.')
                     else:
-                        # Validate again against fresh monday.com column settings.
-                        fresh_options=location_options(fresh_cols.get('bay'))
-                        if action=='approve' and bay not in fresh_options:
-                            st.error('The location options changed in monday.com. Refresh and select a valid location.')
-                            st.stop()
-                        changes={'status':'Confirmed' if action=='approve' else 'Rejected'}
-                        if action=='approve':
-                            changes['bay']=bay
-                        # Rejecting a booking must not clear or overwrite its location.
+                        changes={'status':'Confirmed' if action=='approve' else 'Rejected','bay':bay}
                         update(bid,item_id,values(fresh_cols,changes))
                         cached_board.clear()
                         if action=='reject':
