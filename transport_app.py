@@ -375,6 +375,18 @@ def oauth_team_role(user_id):
     return None
 
 
+def oauth_diagnostic(stage, exc):
+    """Log safe stage, HTTP status and bounded error category only."""
+    import logging
+    status=getattr(getattr(exc,'response',None),'status_code',None)
+    kind=type(exc).__name__
+    # Avoid logging exception strings, response bodies, tokens, codes or URLs.
+    logging.getLogger('gap.oauth').error(
+        'OAuth diagnostic: stage=%s exception=%s http_status=%s',
+        stage,kind,status if isinstance(status,int) else 'n/a')
+    return f'OAuth failed at {stage} ({kind}' + (f', HTTP {status}' if isinstance(status,int) else '') + '). Check Cloud logs.'
+
+
 def finish_monday_oauth():
     params=st.query_params
     if not any(k in params for k in ('code','error','state')):
@@ -394,6 +406,7 @@ def finish_monday_oauth():
         pending=store['entries'].pop(state,None)  # one-time use
     if not pending or time_module.time()-pending['created']>600:
         return 'Authorization request expired or was not initiated by this app. Please sign in again.'
+    stage='TOKEN_EXCHANGE'
     try:
         client_id,client_secret,redirect=oauth_settings()
         resp=requests.post('https://auth.monday.com/oauth_ms/oauth/token',data={
@@ -408,9 +421,11 @@ def finish_monday_oauth():
             raise RuntimeError(f'OAuth token exchange failed (HTTP {resp.status_code}; code: {error_code}).')
         token=resp.json().get('access_token')
         if not token:raise RuntimeError('No access token received.')
+        stage='IDENTITY_LOOKUP'
         identity=monday_oauth_identity(token)
         if identity.get('is_guest'):
             return 'Guest accounts are not authorized for Production/Purchasing access.'
+        stage='TEAM_MEMBERSHIP'
         role=oauth_team_role(identity['id'])
         if not role:
             return 'Your monday.com account is not assigned to exactly one authorized Production or Procurement team.'
@@ -422,13 +437,11 @@ def finish_monday_oauth():
         # Do not store access or refresh tokens: the service token continues
         # handling bookings, and the user token was needed only for login.
         st.rerun()
-    except (requests.RequestException,ValueError,RuntimeError) as exc:
-        # Only disclose sanitized stage and HTTP/error code, never tokens or secrets.
-        import logging
-        logging.getLogger('gap.oauth').warning('OAuth failure: %s', type(exc).__name__)
+    except (requests.RequestException,ValueError,RuntimeError,KeyError,TypeError) as exc:
         if isinstance(exc,RuntimeError) and str(exc).startswith('OAuth token exchange failed'):
+            oauth_diagnostic(stage,exc)
             return str(exc)
-        return 'OAuth login failed during identity or team verification. Check Streamlit app logs.'
+        return oauth_diagnostic(stage,exc)
 
 
 def logout():
