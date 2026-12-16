@@ -351,7 +351,7 @@ def begin_monday_oauth():
 def monday_oauth_identity(token):
     # The OAuth token is used ONLY to verify the logged-in identity.
     response=requests.post('https://api.monday.com/v2',json={
-        'query':'query{me{id name email is_guest}}'},headers={
+        'query':'query{me{id name email}}'},headers={
         'Authorization':token,'Content-Type':'application/json','API-Version':'2026-10'},timeout=20)
     response.raise_for_status()
     payload=response.json()
@@ -431,8 +431,6 @@ def finish_monday_oauth():
         if not token:raise RuntimeError('No access token received.')
         stage='IDENTITY_LOOKUP'
         identity=monday_oauth_identity(token)
-        if identity.get('is_guest'):
-            return 'Guest accounts are not authorized for Production/Purchasing access.'
         stage='TEAM_MEMBERSHIP'
         role=oauth_team_role(identity['id'])
         if not role:
