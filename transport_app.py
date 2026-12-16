@@ -352,7 +352,7 @@ def monday_oauth_identity(token):
     # The OAuth token is used ONLY to verify the logged-in identity.
     response=requests.post('https://api.monday.com/v2',json={
         'query':'query{me{id name email is_guest}}'},headers={
-        'Authorization':'Bearer '+token,'Content-Type':'application/json','API-Version':'2026-10'},timeout=20)
+        'Authorization':token,'Content-Type':'application/json','API-Version':'2026-10'},timeout=20)
     response.raise_for_status()
     payload=response.json()
     if payload.get('errors') or not payload.get('data',{}).get('me'):
@@ -396,11 +396,16 @@ def finish_monday_oauth():
         return 'Authorization request expired or was not initiated by this app. Please sign in again.'
     try:
         client_id,client_secret,redirect=oauth_settings()
-        resp=requests.post('https://auth.monday.com/oauth_ms/oauth/token',json={
+        resp=requests.post('https://auth.monday.com/oauth_ms/oauth/token',data={
             'grant_type':'authorization_code','client_id':client_id,
             'client_secret':client_secret,'code':code,'redirect_uri':redirect,
             'code_verifier':pending['verifier']},timeout=25)
-        resp.raise_for_status()
+        if not resp.ok:
+            try:
+                error_code=str(resp.json().get('error','unknown'))[:80]
+            except ValueError:
+                error_code='non_json_response'
+            raise RuntimeError(f'OAuth token exchange failed (HTTP {resp.status_code}; code: {error_code}).')
         token=resp.json().get('access_token')
         if not token:raise RuntimeError('No access token received.')
         identity=monday_oauth_identity(token)
@@ -417,8 +422,13 @@ def finish_monday_oauth():
         # Do not store access or refresh tokens: the service token continues
         # handling bookings, and the user token was needed only for login.
         st.rerun()
-    except (requests.RequestException,ValueError,RuntimeError):
-        return 'monday.com login could not be completed. Check the OAuth app settings and try again.'
+    except (requests.RequestException,ValueError,RuntimeError) as exc:
+        # Only disclose sanitized stage and HTTP/error code, never tokens or secrets.
+        import logging
+        logging.getLogger('gap.oauth').warning('OAuth failure: %s', type(exc).__name__)
+        if isinstance(exc,RuntimeError) and str(exc).startswith('OAuth token exchange failed'):
+            return str(exc)
+        return 'OAuth login failed during identity or team verification. Check Streamlit app logs.'
 
 
 def logout():
