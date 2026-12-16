@@ -6,6 +6,12 @@ import hmac
 import html
 import calendar
 import os
+import secrets
+import hashlib
+import base64
+import time as time_module
+import threading
+from urllib.parse import urlencode
 import re
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
@@ -307,8 +313,117 @@ def go(target):
     st.query_params['page']=target
 
 
+# Streamlit Community Cloud uses a new WebSocket session on external OAuth redirects.
+# Keep short-lived, single-use PKCE verifiers in server memory, not Session State.
+# The resulting authenticated role is session-only; browser refresh requires a new login.
+@st.cache_resource(show_spinner=False)
+def oauth_pending_store():
+    return {'entries': {}, 'lock': threading.Lock()}
+
+
+def oauth_settings():
+    client_id=config('MONDAY_OAUTH_CLIENT_ID')
+    client_secret=config('MONDAY_OAUTH_CLIENT_SECRET')
+    redirect=config('MONDAY_OAUTH_REDIRECT_URI')
+    if not all((client_id,client_secret,redirect)):
+        raise RuntimeError('OAuth credentials or redirect URL are missing from Streamlit Secrets.')
+    if not redirect.startswith('https://'):
+        raise RuntimeError('OAuth redirect must use HTTPS.')
+    return client_id,client_secret,redirect
+
+
+def begin_monday_oauth():
+    client_id,_,redirect=oauth_settings()
+    verifier=secrets.token_urlsafe(48)
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+    state=secrets.token_urlsafe(32)
+    store=oauth_pending_store()
+    with store['lock']:
+        now=time_module.time()
+        store['entries']={k:v for k,v in store['entries'].items() if now-v['created']<600}
+        store['entries'][state]={'verifier':verifier,'created':now}
+    return 'https://auth.monday.com/oauth2/authorize?'+urlencode({
+        'client_id':client_id,'redirect_uri':redirect,'state':state,
+        'code_challenge':challenge,'code_challenge_method':'S256',
+        'scope':'me:read users:read teams:read'})
+
+
+def monday_oauth_identity(token):
+    # The OAuth token is used ONLY to verify the logged-in identity.
+    response=requests.post('https://api.monday.com/v2',json={
+        'query':'query{me{id name email is_guest}}'},headers={
+        'Authorization':'Bearer '+token,'Content-Type':'application/json','API-Version':'2026-10'},timeout=20)
+    response.raise_for_status()
+    payload=response.json()
+    if payload.get('errors') or not payload.get('data',{}).get('me'):
+        raise RuntimeError('Unable to verify monday.com account identity.')
+    return payload['data']['me']
+
+
+def oauth_team_role(user_id):
+    # Fresh team lookup on every successful login. Never authorize using stale
+    # requestor dropdown caches or client-provided role claims.
+    teams=graphql('query{teams{id name users{id}}}').get('teams') or []
+    memberships={t['name'].strip().casefold() for t in teams
+                 if str(user_id) in {str(u['id']) for u in (t.get('users') or [])}}
+    production=any(t.startswith('gap production team -') for t in memberships)
+    purchasing='gap procurement team' in memberships
+    if production and purchasing:
+        return None  # Ambiguous roles must be resolved by administrator.
+    if production:return 'Production'
+    if purchasing:return 'Purchasing'
+    return None
+
+
+def finish_monday_oauth():
+    params=st.query_params
+    if not any(k in params for k in ('code','error','state')):
+        return None
+    code=params.get('code','')
+    state=params.get('state','')
+    denied=params.get('error','')
+    issuer=params.get('iss','')
+    # Clear sensitive URL values before any other application page is rendered.
+    params.clear()
+    if denied:
+        return 'monday.com authorization was declined.'
+    if not code or not state or (issuer and issuer!='https://auth.monday.com'):
+        return 'Invalid monday.com authorization response.'
+    store=oauth_pending_store()
+    with store['lock']:
+        pending=store['entries'].pop(state,None)  # one-time use
+    if not pending or time_module.time()-pending['created']>600:
+        return 'Authorization request expired or was not initiated by this app. Please sign in again.'
+    try:
+        client_id,client_secret,redirect=oauth_settings()
+        resp=requests.post('https://auth.monday.com/oauth_ms/oauth/token',json={
+            'grant_type':'authorization_code','client_id':client_id,
+            'client_secret':client_secret,'code':code,'redirect_uri':redirect,
+            'code_verifier':pending['verifier']},timeout=25)
+        resp.raise_for_status()
+        token=resp.json().get('access_token')
+        if not token:raise RuntimeError('No access token received.')
+        identity=monday_oauth_identity(token)
+        if identity.get('is_guest'):
+            return 'Guest accounts are not authorized for Production/Purchasing access.'
+        role=oauth_team_role(identity['id'])
+        if not role:
+            return 'Your monday.com account is not assigned to exactly one authorized Production or Procurement team.'
+        st.session_state['role']=role
+        st.session_state['oauth_user_id']=str(identity['id'])
+        st.session_state['oauth_user_name']=identity.get('name','')
+        st.session_state['oauth_authenticated']=True
+        st.session_state['current_page']='Book transport'
+        # Do not store access or refresh tokens: the service token continues
+        # handling bookings, and the user token was needed only for login.
+        st.rerun()
+    except (requests.RequestException,ValueError,RuntimeError):
+        return 'monday.com login could not be completed. Check the OAuth app settings and try again.'
+
+
 def logout():
-    for k in ('role','current_page','calendar_unlocked'):
+    for k in ('role','current_page','calendar_unlocked','oauth_user_id',
+              'oauth_user_name','oauth_authenticated'):
         st.session_state.pop(k,None)
     st.query_params.clear()
 
@@ -316,28 +431,45 @@ def logout():
 def login():
     brand_header()
     st.title('GAP Transport Scheduler App')
-    st.subheader('Role access')
-    with st.form('login_form'):
-        choice=st.selectbox('Department / role',list(ROLE_KEYS))
+    st.subheader('Sign in')
+    st.markdown('**Production / Purchasing**')
+    st.caption('Use your own monday.com account. Access is determined from your GAP Production or Procurement team membership.')
+    try:
+        url=begin_monday_oauth() if st.button('Prepare monday.com sign-in') else None
+        if url:
+            st.link_button('Continue to monday.com',url,type='primary')
+    except RuntimeError:
+        st.error('monday.com OAuth is not configured correctly. Contact the app administrator.')
+    st.divider()
+    st.markdown('**Scheduler / Gate / Admin**')
+    with st.form('privileged_login'):
+        choice=st.selectbox('Role',['Scheduler','Gate','Admin'])
         code=st.text_input('Access code',type='password')
-        submit=st.form_submit_button('Enter',type='primary')
+        submit=st.form_submit_button('Enter')
     if submit:
         expected=config(ROLE_KEYS[choice])
-        if not expected:st.error(f'{ROLE_KEYS[choice]} is not configured in Secrets.')
+        if not expected:st.error('This role is not configured. Contact the administrator.')
         elif hmac.compare_digest(code,expected):
             st.session_state['role']=choice
-            landing={'Production':'Book transport','Purchasing':'Book transport',
-                     'Scheduler':'Pending approvals','Gate':"Today's arrivals",'Admin':'Dashboard'}[choice]
+            st.session_state['oauth_authenticated']=False
+            landing={'Scheduler':'Pending approvals','Gate':"Today's arrivals",'Admin':'Dashboard'}[choice]
             go(landing)
             st.rerun()
         else:st.error('Incorrect access code.')
     st.stop()
 
 
-
+# The OAuth callback returns to the root Streamlit URL with code and state.
+# Handle it before showing any page, and do not echo tokens or codes.
+auth_error=finish_monday_oauth()
+if auth_error:
+    st.error(auth_error)
 
 if 'role' not in st.session_state:login()
 role=st.session_state['role']
+if role in ('Production','Purchasing') and not st.session_state.get('oauth_authenticated'):
+    logout()
+    login()
 allowed=ROLE_PAGES[role]
 page=st.session_state.get('current_page')
 if page not in allowed:
@@ -348,6 +480,8 @@ with st.sidebar:
     brand_header(sidebar=True)
     st.markdown('**GAP Transport Scheduler App**')
     st.caption('Role: '+role)
+    if st.session_state.get('oauth_authenticated'):
+        st.caption('Signed in: '+st.session_state.get('oauth_user_name',''))
     for target in allowed:
         st.button(('● ' if page==target else '')+target,key='nav_'+target,
                   on_click=go,args=(target,),use_container_width=True)
