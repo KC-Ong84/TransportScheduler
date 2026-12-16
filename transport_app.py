@@ -355,8 +355,16 @@ def monday_oauth_identity(token):
         'Authorization':token,'Content-Type':'application/json','API-Version':'2026-10'},timeout=20)
     response.raise_for_status()
     payload=response.json()
-    if payload.get('errors') or not payload.get('data',{}).get('me'):
-        raise RuntimeError('Unable to verify monday.com account identity.')
+    if payload.get('errors'):
+        # GraphQL errors are returned with HTTP 200. Log a safe category only.
+        messages=[str(e.get('message','')) for e in payload['errors']]
+        if any('Cannot query field' in m for m in messages):
+            raise RuntimeError('IDENTITY_SCHEMA_FIELD_UNSUPPORTED')
+        if any('permission' in m.lower() or 'scope' in m.lower() or 'unauthorized' in m.lower() for m in messages):
+            raise RuntimeError('IDENTITY_PERMISSION_DENIED')
+        raise RuntimeError('IDENTITY_GRAPHQL_ERROR')
+    if not payload.get('data',{}).get('me'):
+        raise RuntimeError('IDENTITY_EMPTY_ME')
     return payload['data']['me']
 
 
@@ -441,7 +449,13 @@ def finish_monday_oauth():
         if isinstance(exc,RuntimeError) and str(exc).startswith('OAuth token exchange failed'):
             oauth_diagnostic(stage,exc)
             return str(exc)
-        return oauth_diagnostic(stage,exc)
+        message=oauth_diagnostic(stage,exc)
+        if stage=='IDENTITY_LOOKUP' and isinstance(exc,RuntimeError):
+            category=str(exc)
+            if category in ('IDENTITY_SCHEMA_FIELD_UNSUPPORTED','IDENTITY_PERMISSION_DENIED',
+                            'IDENTITY_GRAPHQL_ERROR','IDENTITY_EMPTY_ME'):
+                return message+' Category: '+category
+        return message
 
 
 def logout():
