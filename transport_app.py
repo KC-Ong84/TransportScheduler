@@ -571,15 +571,15 @@ def plant_position(key):
         ('Lane 1 (Tank Farm)', 'FP Tank'):(76,28),
         ('Lane 2 (Tank Farm)', 'Base Oil Tank 1'):(43,48),
         ('Lane 2 (Tank Farm)', 'Base Oil Tank 2'):(66,48),
-        ('Lane 2 (Tank Farm)', 'FP Tank'):(76,48),
-        ('Lane 3 (Small Warehouse)', 'Additive Decant Area 1'):(27,58),
-        ('Lane 3 (Big Warehouse)', 'PM Unloading Area'):(36,64),
-        ('Lane 3 (Blending Tank)', 'Additive Decant Area 2'):(68,58),
+        ('Lane 2 (Tank Farm)', 'FP Tank'):(78,47),
+        ('Lane 3 (Small Warehouse)', 'Additive Decant Area 1'):(26,57),
+        ('Lane 3 (Big Warehouse)', 'PM Unloading Area'):(43,65),
+        ('Lane 3 (Blending Tank)', 'Additive Decant Area 2'):(67,57),
         ('Lane 3 (Tank Farm)', 'Base Oil Tank'):(66,70),
         ('Lane 3 (Tank Farm)', 'FP Tank'):(56,71),
         ('Lane 3 (Container Yard)', 'Container Yard'):(40,76),
         ('Lane 4 (Tank Farm)', 'Diesel Tank'):(79,95),
-        ('Lane 4 (Tank Farm)', 'FP Tank'):(57,95),
+        ('Lane 4 (Tank Farm)', 'FP Tank'):(57,94),
         ('Jetty', 'LSMGO Tank'):(86,41),
     }
     return points.get(key,(50,50))
@@ -667,6 +667,8 @@ elif page=='Visual approvals (pilot)':
     pending=sorted([r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')],
                    key=lambda r:(r['start'],str(r['id'])))
     all_keys=sorted({r.key for r in rules})
+    fp_lanes={k[0] for k in all_keys if k[1]=='FP Tank'}
+    if len(fp_lanes)!=4: st.warning(f'Capacity master loaded only {len(fp_lanes)} FP Tank lanes; expected 4. Check deployed CSV and restart.')
     # Build a server-validated allocation matrix. Browser code only previews these results.
     proposals=[]
     for r in pending:
@@ -753,7 +755,7 @@ function propose(l){if(!current){preview.textContent='Select a pending booking f
    }
 }
 requests.forEach(r=>{const b=node('button',undefined,'booking');b.type='button';b.draggable=true;b.dataset.id=r.id;b.append(node('strong',r.name),node('span',r.vehicle+' · '+r.number),node('small',r.department+' | '+r.start));b.addEventListener('click',()=>setCurrent(r));b.addEventListener('dragstart',e=>{setCurrent(r);e.dataTransfer.setData('text/plain',r.id);e.dataTransfer.effectAllowed='move'});queue.append(b)});
-locations.forEach(l=>{const b=node('button',l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
+locations.forEach(l=>{const b=node('button',l.area==='FP Tank' ? 'Lane '+l.lane.match(/Lane (\d+)/)[1]+' FP Tank' : l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
 if(requests.length)setCurrent(requests[0]);else preview.textContent='No Submitted bookings available for this preview.';})();
 </script>"""
     markup=markup.replace('__IMAGE__',picture).replace('__REQUESTS__',requests_json).replace('__LOCATIONS__',locations_json)
