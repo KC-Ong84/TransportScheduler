@@ -764,15 +764,24 @@ elif page=='Slot calendar':
             grid.append(line)
         st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
     else:
-        # Compact month summary, without a duration filter.
-        month=[]
-        for d in days:
-            hours=[hour_info(d,h) for h in range(9,22)]
-            future=[x for x in hours if x['Availability']!='Not bookable']
-            month.append({'Date':d,'Bookable hours':len(future),
-                          'Available hours':sum(x['Availability']=='Available' for x in future),
-                          'Full hours':sum(x['Availability']=='Full' for x in future)})
-        st.dataframe(pd.DataFrame(month),hide_index=True,use_container_width=True)
+        import calendar as calendar_lib
+        first=chosen.replace(day=1)
+        st.subheader(first.strftime('%B %Y'))
+        weekday_names=['Mon','Tue','Wed','Thu','Fri','Sat','Sun']
+        headings=st.columns(7)
+        for column,name in zip(headings,weekday_names):
+            column.markdown('**'+name+'**')
+        for week in calendar_lib.Calendar(firstweekday=0).monthdatescalendar(first.year,first.month):
+            columns=st.columns(7)
+            for col,d in zip(columns,week):
+                if d.month!=first.month:
+                    col.caption(d.strftime('%d %b'))
+                    continue
+                hours=[hour_info(d,h) for h in range(9,22)]
+                bookable=[x for x in hours if x['Availability']!='Not bookable']
+                available_hours=sum(x['Availability']=='Available' for x in bookable)
+                col.markdown('**'+str(d.day)+'**')
+                col.caption(f'{available_hours}/{len(bookable)} hours available' if bookable else 'Not bookable')
     if role in ('Scheduler','Admin'):
         st.subheader('Booking details')
         show_table([r for r in data if r['start'] and r.get('end') and
@@ -812,10 +821,12 @@ elif page=='My bookings':
                  'Assigned bay / area':selected['bay'],'Delivery status':selected['delivery'],
                  'Requestor email':selected['email'],'Rejection reason':selected.get('remark','')}
         st.dataframe(pd.DataFrame([{'Field':k,'Value':v} for k,v in details.items()]),hide_index=True,use_container_width=True)
+        if selected['status']=='Confirmed':
+            st.info('For cancellation of a Confirmed booking, please contact Lestor directly.')
         # Changes to the time slot, date, vehicle type, department and requestor are prohibited.
-        editable=selected['status'] in ('Submitted','Confirmed') and selected['start'] and selected['start']>=datetime.now(TZ)+timedelta(hours=24)
+        editable=selected['status']=='Submitted' and selected['start'] and selected['start']>=datetime.now(TZ)+timedelta(hours=24)
         if not editable:
-            st.info('Editing and cancellation are available only for Submitted or Confirmed bookings at least 24 hours before their start.')
+            st.info('Only Submitted bookings can be edited or cancelled at least 24 hours before their start. For cancellation of a Confirmed booking, please contact Lestor directly.')
         else:
             with st.expander('Edit non-scheduling details'):
                 with st.form('edit_booking_'+str(selected_id)):
@@ -833,7 +844,7 @@ elif page=='My bookings':
                             _,fresh_cols,fresh_items=load_board(bid)
                             fresh=next((r for r in records(fresh_items,fresh_cols) if str(r['id'])==str(selected_id)),None)
                             authorized=role in ('Scheduler','Admin') or (fresh and uid in fresh['requestor_ids'])
-                            if not fresh or not authorized or fresh['status'] not in ('Submitted','Confirmed') or not fresh['start'] or fresh['start']<datetime.now(TZ)+timedelta(hours=24):
+                            if not fresh or not authorized or fresh['status']!='Submitted' or not fresh['start'] or fresh['start']<datetime.now(TZ)+timedelta(hours=24):
                                 st.error('Booking changed or you no longer have permission to edit it.')
                             else:
                                 update(bid,selected_id,values(fresh_cols,{'vehicle':edit_vehicle.strip(),'transporter':edit_transporter.strip(),'po':edit_po.strip(),'cargo':edit_cargo.strip()}))
@@ -849,7 +860,7 @@ elif page=='My bookings':
                         _,fresh_cols,fresh_items=load_board(bid)
                         fresh=next((r for r in records(fresh_items,fresh_cols) if str(r['id'])==str(selected_id)),None)
                         authorized=role in ('Scheduler','Admin') or (fresh and uid in fresh['requestor_ids'])
-                        if not fresh or not authorized or fresh['status'] not in ('Submitted','Confirmed') or not fresh['start'] or fresh['start']<datetime.now(TZ)+timedelta(hours=24):
+                        if not fresh or not authorized or fresh['status']!='Submitted' or not fresh['start'] or fresh['start']<datetime.now(TZ)+timedelta(hours=24):
                             st.error('Booking changed or cancellation is no longer permitted.')
                         else:
                             update(bid,selected_id,values(fresh_cols,{'status':'Cancelled'}))
