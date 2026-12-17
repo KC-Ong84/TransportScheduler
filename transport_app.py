@@ -928,27 +928,42 @@ elif page=='Pending approvals':
                 st.caption('Peak assigned occupancy shows bookings fixed to each location. Pending unassigned reservations compete across locations and are considered in availability.')
             else:
                 st.warning('No lane/location combination is configured for this department and vehicle.')
-            with st.expander('Existing bookings overlapping this period'):
-                overlapping=[b for b in existing if b.start<end_naive and b.end>start_naive]
-                if overlapping:
-                    overlap_ids={str(b.id) for b in overlapping}
-                    display=[]
-                    for r in data:
-                        if str(r['id']) not in overlap_ids:continue
-                        display.append({'Booking':r['name'],'Vehicle Type':r['mode'],
-                            'Vehicle':r['vehicle'],'Start':str(r['start'] or ''),
-                            'End':str(r.get('end') or ''),'Status':r['status'],
-                            'Assigned Lane':r.get('lane',''),
-                            'Assigned Bay / Area':r.get('bay','')})
-                    st.dataframe(pd.DataFrame(display),hide_index=True,use_container_width=True)
-                else:
-                    st.info('No overlapping active bookings.')
             if st.button('Refresh availability from monday.com',key='scheduler_refresh_availability'):
                 cached_board.clear()
                 st.rerun()
         loc=st.selectbox('Assigned location',locations,
             format_func=lambda x:f'{x[0]} | {x[1]} | Available',
             key=f'scheduler_assigned_location_{item_id}') if locations else None
+        # Show only reservations that can occupy the selected location's
+        # physical capacity pool, not every booking overlapping the clock time.
+        if loc and selected.get('start') and selected.get('end'):
+            from gap_capacity_engine import booking_pools
+            chosen_rules=[r for r in rules if r.key==loc and r.vehicle==vehicle_type]
+            chosen_pools={((r.key,'shared') if r.shared else (r.key,r.vehicle)) for r in chosen_rules}
+            relevant=[]
+            for booking in existing:
+                if not (booking.start<end_naive and booking.end>start_naive):continue
+                if chosen_pools.intersection(booking_pools(rules,booking)):
+                    relevant.append(booking)
+            fixed=[b for b in relevant if b.lane and b.location]
+            unassigned=[b for b in relevant if not (b.lane and b.location)]
+            st.caption(f'{loc[0]} | {loc[1]}: {len(fixed)} assigned overlapping bookings; '
+                       f'{len(unassigned)} unassigned pending bookings could compete for this location.')
+            with st.expander('Bookings affecting this location',expanded=bool(relevant)):
+                if relevant:
+                    ids={str(b.id) for b in relevant}
+                    display=[]
+                    for r in data:
+                        if str(r['id']) not in ids:continue
+                        display.append({'Booking':r['name'],'Vehicle Type':r['mode'],
+                            'Vehicle':r['vehicle'],'Start':str(r['start'] or ''),
+                            'End':str(r.get('end') or ''),'Status':r['status'],
+                            'Assigned Lane':r.get('lane',''),
+                            'Assigned Bay / Area':r.get('bay',''),
+                            'Allocation':'Assigned' if r.get('lane') and r.get('bay') else 'Pending allocation'})
+                    st.dataframe(pd.DataFrame(display),hide_index=True,use_container_width=True)
+                else:
+                    st.info('No existing bookings affect this location during the selected period.')
         if not locations:st.warning('No compatible, available location. Approval is disabled.')
         remark=st.text_area('Rejection reason')
         a,b=st.columns(2)
