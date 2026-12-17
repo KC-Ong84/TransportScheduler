@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 import streamlit as st
+from pathlib import Path
+from gap_capacity_engine import (load_rules, options as vehicle_options, durations as allowed_durations, slots as duration_slots, feasible, allowed_locations, Booking, normalize_vehicle, overlap)
 
 TZ = ZoneInfo('Asia/Singapore')
 ACTIVE = {'Submitted', 'Confirmed', 'Approved'}
@@ -26,7 +28,7 @@ FIELDS = {'status':'Booking Status','department':'Department','requestor':'Reque
           'date':'Planned Arrival Date','slot':'Planned Timeslot','scheduled':'Scheduled Date',
           'cargo':'Cargo / Purpose','po':'PO / Container No','bay':'Assigned Bay / Area',
           'arrival':'Actual Arrival Time','departure':'Actual Departure Time',
-          'delivery':'Delivery Status','remark':'Rejection Remark','email':'App Requestor Email'}
+          'delivery':'Delivery Status','remark':'Rejection Remark','email':'App Requestor Email','duration':'Booking Duration','end':'Booking End','lane':'Assigned Lane'}
 ROLE_PAGES = {
  'Production':['Book transport','My bookings','Slot calendar'],
  'Purchasing':['Book transport','My bookings','Slot calendar'],
@@ -253,9 +255,46 @@ def requestor_ids(item,cols):
 
 def records(items,cols):
     return [dict(id=i['id'],name=i['name'],url=i.get('url',''),start=start_of(i,cols),requestor_ids=requestor_ids(i,cols),
-                 **{key:val(i,cols,key) for key in ['status','department','requestor','transporter','mode','vehicle','cargo','po','bay','delivery','email']},
-                 arrival=stamp(i,cols,'arrival'),departure=stamp(i,cols,'departure')) for i in items]
+                 **{key:val(i,cols,key) for key in ['status','department','requestor','transporter','mode','vehicle','cargo','po','bay','delivery','email','duration','lane']},
+                 end=stamp(i,cols,'end'),arrival=stamp(i,cols,'arrival'),departure=stamp(i,cols,'departure')) for i in items]
 
+
+@st.cache_data(show_spinner=False)
+def capacity_rules():
+    return load_rules(str(Path(__file__).with_name('gap_location_capacity_master.csv')))
+
+
+def booking_objects(rows,exclude=None):
+    result=[]
+    errors=[]
+    for r in rows:
+        if not is_active(r['status']) or str(r['id'])==str(exclude):continue
+        if not r['start'] or not r.get('end') or not r.get('mode'):
+            errors.append(str(r['id']))
+            continue
+        start=r['start'].replace(tzinfo=None)
+        end=r['end'].replace(tzinfo=None)
+        if end<=start:
+            errors.append(str(r['id']));continue
+        if str(r['status']).casefold() in ('confirmed','approved') and (not r.get('lane') or not r.get('bay')):
+            errors.append(str(r['id']));continue
+        minutes=int((end-start).total_seconds()/60)
+        if not any(rule.vehicle==normalize_vehicle(r['mode']) and minutes in rule.durations for rule in capacity_rules()):
+            errors.append(str(r['id']));continue
+        result.append(Booking(str(r['id']),normalize_vehicle(r['mode']),start,end,r['status'],
+                              r.get('lane',''),r.get('bay',''),r.get('department','')))
+    if errors:
+        raise RuntimeError('Active bookings missing vehicle type, valid start/end or duration data: '+', '.join(errors[:12])+'. Backfill these records before enabling new capacity checks.')
+    return result
+
+
+def duration_minutes(label):
+    return {'30 Minutes':30,'1 Hour':60,'3 Hours':180,'Whole Day':1440}.get(label,0)
+
+
+def capacity_status(rules,bookings,vehicle,start,end,minutes,department):
+    ok,cap,count=feasible(rules,bookings,vehicle,start,end,minutes,department)
+    return ok,cap,count
 
 def occupied(rows,start,exclude=None):
     end=start+timedelta(hours=1)
@@ -536,7 +575,7 @@ try:
     data=records(items,cols)
 except RuntimeError as exc:
     st.error(str(exc));st.stop()
-missing=[FIELDS[k] for k in ['status','department','transporter','mode','vehicle','date','slot','cargo','po'] if not cols.get(k)]
+missing=[FIELDS[k] for k in ['status','department','transporter','mode','vehicle','date','slot','cargo','po','duration','end','lane'] if not cols.get(k)]
 if missing:st.error('Missing columns: '+', '.join(missing));st.stop()
 now=datetime.now(TZ)
 st.title(page)
@@ -569,49 +608,35 @@ if page=='Dashboard':
             st.bar_chart(dated.groupby('Day').size())
 
 elif page=='Book transport':
-    st.info('Choose an arrival date and start time to retrieve current bookings from monday.com. Each booking reserves one hour, with a maximum of three overlapping reservations.')
-    # Date and time must be OUTSIDE st.form: Streamlit forms only send changed values on submit.
-    a,b=st.columns(2)
-    day=a.date_input('Arrival date',now.date()+timedelta(days=2),key='booking_day')
-    slots=[time(h,0) for h in range(9,21)]
-    t=b.selectbox('Start time',slots,format_func=lambda x:x.strftime('%H:%M'),key='booking_time')
-    start=datetime.combine(day,t,TZ)
-    end=start+timedelta(hours=1)
-    # Every selection change reruns this script and fetches a fresh board snapshot.
+    st.info('Vehicle capacity is aggregated across compatible locations. The Scheduler assigns the location after submission.')
+    rules=capacity_rules()
+    dept=st.selectbox('Booking department',['Production','Purchasing'],key='booking_department') if role in ('Scheduler','Admin') else role
+    if role in ('Production','Purchasing'):st.caption('Booking department: '+dept)
+    allowed=vehicle_options(rules,dept)
+    if not allowed:st.error('No vehicle types configured for this department.');st.stop()
+    mode=st.selectbox('Vehicle type',allowed,key='booking_vehicle_type')
+    duration_choices=allowed_durations(rules,mode,dept)
+    if not duration_choices:st.error('No duration is permitted for this vehicle.');st.stop()
+    labels={30:'30 Minutes',60:'1 Hour',180:'3 Hours',1440:'Whole Day'}
+    minutes=st.selectbox('Booking duration',duration_choices,format_func=lambda x:labels[x],key='booking_duration')
+    day=st.date_input('Arrival date',now.date()+timedelta(days=2),key='booking_day')
+    windows=duration_slots(day,minutes)
+    slot_index=st.selectbox('Timeslot',range(len(windows)),format_func=lambda i:windows[i][0],key='booking_time')
+    slot_label,start_naive,end_naive=windows[slot_index]
+    start=start_naive.replace(tzinfo=TZ)
+    end=end_naive.replace(tzinfo=TZ)
     try:
-        _,availability_cols,availability_items=board,cols,items
-        availability_rows=records(availability_items,availability_cols)
-    except RuntimeError as exc:
-        st.error(f'Unable to check live capacity: {exc}')
-        st.stop()
-    conflicting=sorted([r for r in availability_rows if is_active(r['status']) and r['start']
-                        and r['start']<end and r['start']+timedelta(hours=1)>start],
-                       key=lambda r:r['start'])
-    unresolved=unresolved_on_day(availability_items,availability_cols,day)
-    peak=occupied(availability_rows,start)
-    remaining=max(0,3-peak)
-    c1,c2,c3=st.columns(3)
-    c1.metric('Available capacity for selected hour',remaining)
-    c2.metric('Peak overlapping bookings',f'{peak} / 3')
-    c3.metric('Existing bookings intersecting window',len(conflicting))
-    st.caption(f'Window: {start:%d %b %Y %H:%M} to {end:%H:%M} (Singapore time). Pending and confirmed bookings reserve capacity.')
-    if unresolved:
-        st.error(f'{len(unresolved)} active booking(s) on this date have unreadable time data. Booking is disabled until corrected.')
-        st.write('Affected booking IDs: '+', '.join(str(i['id']) for i in unresolved))
-    if peak>=3:
-        st.error('This window is FULL. Choose another start time.')
-    elif start<datetime.now(TZ)+timedelta(hours=24):
-        st.warning('This window is less than 24 hours away and cannot be booked.')
-    else:
-        st.success(f'{remaining} of 3 concurrent slots available for the entire selected hour.')
-    if st.button('Refresh availability from monday.com',key='refresh_capacity'):
-        st.rerun()
-    st.divider()
-    if role in ('Scheduler','Admin'):
-        dept=st.selectbox('Booking department',['Production','Purchasing'],key='booking_department')
-    else:
-        dept=role
-        st.caption(f'Booking department: {dept}')
+        current=booking_objects(data)
+        available,capacity,occupied_count=capacity_status(rules,current,mode,start_naive,end_naive,minutes,dept)
+    except (RuntimeError,ValueError) as exc:
+        st.error(str(exc));st.stop()
+    a,b,c=st.columns(3)
+    a.metric('Compatible capacity',capacity)
+    b.metric('Existing bookings of this type',occupied_count)
+    c.metric('Can accept booking','Yes' if available else 'No')
+    st.caption('Shared physical locations are checked across vehicle types; the count is not a guaranteed number of free locations.')
+    if not available:st.error('No compatible physical allocation is available for this timeslot.')
+    if start<datetime.now(TZ)+timedelta(hours=24):st.warning('Bookings must be submitted at least 24 hours ahead.')
     oauth_booker=role in ('Production','Purchasing')
     if oauth_booker:
         requestor_id=str(st.session_state.get('oauth_user_id') or '')
@@ -633,7 +658,7 @@ elif page=='Book transport':
     with st.form('booking'):
         a,b=st.columns(2)
         a.text_input('Department',value=dept,disabled=True)
-        mode=b.selectbox('Transport mode',['Road Tanker','ISO Tank','Container','Flexibag','Truck'])
+        b.text_input('Vehicle type',value=mode,disabled=True)
         vehicle=a.text_input('Vehicle number')
         transporter=b.text_input('Transporter company')
         po=st.text_input('PO / container number')
@@ -648,100 +673,60 @@ elif page=='Book transport':
             requester=user_lookup[requestor_id]['name']
             email=user_lookup[requestor_id].get('email') or ''
             st.caption('Requestor email is taken from the selected monday.com account.')
-        submit=st.form_submit_button('Submit booking',type='primary',disabled=(bool(unresolved) or peak>=3 or start<datetime.now(TZ)+timedelta(hours=24)))
+        submit=st.form_submit_button('Submit booking',type='primary',disabled=(not available or start<datetime.now(TZ)+timedelta(hours=24)))
     if submit:
-        if oauth_booker and (not st.session_state.get('oauth_authenticated') or
-                             str(st.session_state.get('oauth_user_id') or '')!=requestor_id):
+        if oauth_booker and (not st.session_state.get('oauth_authenticated') or str(st.session_state.get('oauth_user_id') or '')!=requestor_id):
             st.error('Your authenticated monday.com session is no longer valid.')
         elif not all(x.strip() for x in [vehicle,transporter,po,cargo,name,requester]):
             st.error('Complete all required fields.')
-        elif start<datetime.now(TZ)+timedelta(hours=24):
-            st.error('Book at least 24 hours in advance.')
         else:
             try:
-                # Final fresh read before write. Not atomic across simultaneous users.
                 _,fresh_cols,fresh_items=load_board(bid)
-                if unresolved_on_day(fresh_items,fresh_cols,day):
-                    st.error('Some active bookings on this date have unreadable time data. Submission blocked.')
-                elif occupied(records(fresh_items,fresh_cols),start)>=3:
-                    st.error('Slot has filled. Choose another time.')
+                fresh=records(fresh_items,fresh_cols)
+                current=booking_objects(fresh)
+                if not feasible(rules,current,mode,start_naive,end_naive,minutes,dept)[0]:
+                    st.error('Capacity has filled. Select another timeslot.')
                 else:
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),
-                            'transporter':transporter.strip(),'date':day,'slot':f'{t:%H:%M} - {end:%H:%M}',
-                            'scheduled':start,'cargo':cargo.strip(),'po':po.strip(),'email':email.strip()}
+                            'transporter':transporter.strip(),'date':day,'slot':slot_label,
+                            'scheduled':start,'end':end,'duration':labels[minutes],
+                            'cargo':cargo.strip(),'po':po.strip(),'email':email.strip()}
                     if fresh_cols.get('requestor'):
-                        if fresh_cols['requestor']['type']=='people':
-                            fields['requestor']=requestor_id
-                        elif fresh_cols['requestor']['type'] in ('text','long_text'):
-                            fields['requestor']=requester.strip()
+                        if fresh_cols['requestor']['type']=='people':fields['requestor']=requestor_id
+                        elif fresh_cols['requestor']['type'] in ('text','long_text'):fields['requestor']=requester.strip()
                     result=create(bid,name.strip(),values(fresh_cols,fields))
                     cached_board.clear()
                     st.success(f'Booking submitted: {result["id"]}')
                     if result.get('url'):st.link_button('Open booking in monday.com',result['url'])
-            except RuntimeError as exc:st.error(str(exc))
-
+            except (RuntimeError,ValueError) as exc:st.error(str(exc))
 elif page=='Slot calendar':
+    rules=capacity_rules()
+    try:bookings=booking_objects(data)
+    except RuntimeError as exc:st.error(str(exc));st.stop()
+    vehicle=st.selectbox('Vehicle type',sorted({r.vehicle for r in rules}),key='calendar_vehicle')
+    duration_set=sorted({d for r in rules if r.vehicle==vehicle for d in r.durations})
+    labels={30:'30 Minutes',60:'1 Hour',180:'3 Hours',1440:'Whole Day'}
+    minutes=st.selectbox('Duration',duration_set,format_func=lambda d:labels[d],key='calendar_duration')
     view=st.radio('View',['Day','Week','Month'],horizontal=True)
     chosen=st.date_input('Reference date',now.date(),key='calendar_date')
     detail_allowed=role in ('Scheduler','Admin')
-
-    def active_at(tick):
-        return [r for r in data if is_active(r['status']) and r['start']
-                and r['start'] <= tick < r['start']+timedelta(hours=1)]
-
-    def peak_for_hour(day,h):
-        # Still inspect quarter-hour boundaries internally to account for
-        # historical monday.com bookings that started at 09:15, 09:30, etc.
-        return max(len(active_at(datetime.combine(day,time(h,m),TZ)))
-                   for m in (0,15,30,45))
-
-    def daily_peak(day):
-        return max(peak_for_hour(day,h) for h in range(9,21))
-
-    if view=='Day':
-        grid=[]
-        for h in range(9,21):
-            peak=peak_for_hour(chosen,h)
-            entry={'Hour':f'{h:02d}:00 - {h+1:02d}:00',
-                   'Peak occupied':peak,'Minimum available':max(0,3-peak)}
-            if detail_allowed:
-                # Details only for scheduler/admin; counts for bookers.
-                matches=[r for r in data if is_active(r['status']) and r['start']
-                         and r['start'] < datetime.combine(chosen,time(h,0),TZ)+timedelta(hours=1)
-                         and r['start']+timedelta(hours=1)>datetime.combine(chosen,time(h,0),TZ)]
-                entry['Vehicles']=', '.join(r['vehicle'] or r['name'] for r in matches)
-            grid.append(entry)
-        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
-        if detail_allowed:
-            show_table(sorted([r for r in data if r['start'] and r['start'].date()==chosen],key=lambda r:r['start']))
-    elif view=='Week':
-        monday=chosen-timedelta(days=chosen.weekday())
-        days=[monday+timedelta(days=i) for i in range(7)]
-        grid=[]
-        for h in range(9,21):
-            entry={'Hour':f'{h:02d}:00 - {h+1:02d}:00'}
-            for d in days:
-                entry[d.strftime('%a %d %b')]=f'{peak_for_hour(d,h)}/3'
-            grid.append(entry)
-        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
-        if detail_allowed:
-            st.dataframe(pd.DataFrame([{'Date':d.strftime('%a %d %b'),
-                'Active bookings':sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data),
-                'Peak occupied':daily_peak(d)} for d in days]),hide_index=True,use_container_width=True)
+    if view=='Day':days=[chosen]
+    elif view=='Week':days=[chosen-timedelta(days=chosen.weekday())+timedelta(days=i) for i in range(7)]
     else:
-        import calendar as cal
         first=chosen.replace(day=1)
-        st.subheader(first.strftime('%B %Y'))
-        for week in cal.Calendar(firstweekday=0).monthdatescalendar(first.year,first.month):
-            columns=st.columns(7)
-            for idx,d in enumerate(week):
-                if d.month!=first.month:
-                    columns[idx].caption(d.strftime('%d %b'))
-                    continue
-                count=sum(is_active(r['status']) and r['start'] is not None and r['start'].date()==d for r in data)
-                columns[idx].metric(d.strftime('%a %d'),f'{count} bookings',f'Peak {daily_peak(d)}/3',delta_color='off')
-        st.caption('Hourly peak occupancy summary. Historical quarter-hour bookings are included.')
-
+        next_month=(first.replace(day=28)+timedelta(days=4)).replace(day=1)
+        days=[first+timedelta(days=i) for i in range((next_month-first).days)]
+    rows=[]
+    for d in days:
+        for label,start,end in duration_slots(d,minutes):
+            ok,cap,count=feasible(rules,bookings,vehicle,start,end,minutes)
+            rows.append({'Date':d,'Timeslot':label,'Occupied (same vehicle)':count,
+                         'Compatible capacity':cap,'Availability':'Available' if ok else 'Full'})
+    st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True,height=580)
+    if detail_allowed:
+        st.subheader('Booking details')
+        show_table([r for r in data if r['start'] and r['start'].date() in days and normalize_vehicle(r['mode'])==vehicle])
+    else:st.caption('Location and other vehicle details are hidden for Production and Purchasing.')
 elif page=='My bookings':
     if not cols.get('requestor'):
         st.error('Requestor column is missing from the board.')
@@ -779,31 +764,45 @@ elif page=='Pending approvals':
     if pending:
         item_id=st.selectbox('Select booking',[r['id'] for r in pending],format_func=lambda i:next(f'{r["name"]} · {r["vehicle"]}' for r in pending if r['id']==i))
         selected=next(r for r in pending if r['id']==item_id)
-        bay=st.text_input('Assigned bay / area',selected['bay'])
-        remark=st.text_area('Decision remark (mandatory for rejection)')
+        rules=capacity_rules()
+        try:
+            existing=booking_objects(data,exclude=item_id)
+            if not selected['start'] or not selected.get('end'):raise RuntimeError('Booking is missing start or end time.')
+            minutes=int((selected['end']-selected['start']).total_seconds()/60)
+            locations=allowed_locations(rules,existing,normalize_vehicle(selected['mode']),
+                selected['start'].replace(tzinfo=None),selected['end'].replace(tzinfo=None),minutes,selected['department'])
+        except (RuntimeError,ValueError) as exc:
+            st.error(str(exc));locations=[]
+        loc=st.selectbox('Assigned location',locations,format_func=lambda x:f'{x[0]} | {x[1]}') if locations else None
+        if not locations:st.warning('No compatible, available location. Approval is disabled.')
+        remark=st.text_area('Rejection reason')
         a,b=st.columns(2)
-        action='approve' if a.button('Confirm booking',type='primary') else 'reject' if b.button('Reject booking') else None
-        if action:
-            if action=='reject' and not remark.strip():st.error('Enter a rejection remark.')
+        approve=a.button('Confirm booking',type='primary',disabled=not bool(locations))
+        reject=b.button('Reject booking')
+        if approve or reject:
+            if reject and not remark.strip():st.error('Enter a rejection reason.')
             else:
                 try:
-                    _,fresh_cols,raw=load_board(bid);fresh=records(raw,fresh_cols)
+                    _,fresh_cols,raw=load_board(bid)
+                    fresh=records(raw,fresh_cols)
                     target=next((r for r in fresh if r['id']==item_id),None)
                     if not target or target['status']!='Submitted':st.error('Booking changed; refresh.')
-                    elif action=='approve' and (not target['start'] or occupied(fresh,target['start'],item_id)>=3):
-                        st.error('Booking time invalid or capacity exceeded.')
+                    elif approve:
+                        remaining=booking_objects(fresh,exclude=item_id)
+                        mins=int((target['end']-target['start']).total_seconds()/60)
+                        valid=allowed_locations(rules,remaining,normalize_vehicle(target['mode']),
+                            target['start'].replace(tzinfo=None),target['end'].replace(tzinfo=None),mins,target['department'])
+                        if loc not in valid:st.error('Location is no longer available.')
+                        else:
+                            update(bid,item_id,values(fresh_cols,{'status':'Confirmed','bay':loc[1],'lane':loc[0]}))
+                            cached_board.clear();st.success('Booking confirmed.');st.rerun()
                     else:
-                        changes={'status':'Confirmed' if action=='approve' else 'Rejected','bay':bay}
-                        update(bid,item_id,values(fresh_cols,changes))
+                        update(bid,item_id,values(fresh_cols,{'status':'Rejected'}))
                         cached_board.clear()
-                        if action=='reject':
-                            try:post_rejection(item_id,remark.strip())
-                            except RuntimeError as exc:
-                                st.error(f'Status changed to Rejected but monday.com update failed: {exc}. Add the reason manually.')
-                                st.stop()
-                        st.success('Decision saved.');st.rerun()
-                except RuntimeError as exc:st.error(str(exc))
-
+                        try:post_rejection(item_id,remark.strip())
+                        except RuntimeError as exc:st.error('Rejected, but monday.com Update failed: '+str(exc));st.stop()
+                        st.success('Booking rejected.');st.rerun()
+                except (RuntimeError,ValueError,TypeError) as exc:st.error(str(exc))
 elif page=="Today's arrivals":
     today=sorted([r for r in data if r['start'] and r['start'].date()==now.date() and r['status']=='Confirmed'],key=lambda r:r['start'])
     show_table(today)
