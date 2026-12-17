@@ -84,3 +84,17 @@ def allowed_locations(rules,bookings,vehicle,start,end,duration,department):
   b=Booking('__candidate__',vehicle,start,end,department=department,lane=r.lane,location=r.location)
   if can_fit(rules,bookings,b) and r.key not in result:result.append(r.key)
  return result
+
+
+def period_from_start_duration(day, start_label, duration_label):
+    if not day or not start_label or not duration_label:return None
+    m=re.fullmatch(r'\s*(09|1[0-9]|20|21):00\s*',str(start_label))
+    minutes={'1 Hour':60,'3 Hours':180,'24 Hours':1440}.get(str(duration_label).strip())
+    if not m or minutes is None:return None
+    start=datetime.combine(day,time(int(m.group(1)),0))
+    return start,start+timedelta(minutes=minutes)
+
+
+def start_options(day,duration):
+    if duration not in (60,180,1440):raise ValueError('Unsupported duration')
+    return [(f'{h:02d}:00',datetime.combine(day,time(h)),datetime.combine(day,time(h))+timedelta(minutes=duration)) for h in range(9,22)]
