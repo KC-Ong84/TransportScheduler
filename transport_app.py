@@ -698,7 +698,7 @@ elif page=='Visual approvals (pilot)':
                             'department':x['department'],'status':x['status'],
                             'period':f"{x['start']:%d %b %H:%M} to {x['end']:%d %b %H:%M}"}
                 conflicts[json.dumps(list(key))]={'assigned':[detail(x) for x in fixed],
-                                                   'pending':[detail(x) for x in unassigned]}
+                                                   'pending':[detail(x) for x in unassigned], 'overlap':[dict(detail(x),lane=x.get('lane',''),area=x.get('bay','')) for x in data if str(x['id'])!=str(r['id']) and is_active(x['status']) and x.get('start') and x.get('end') and x['start']<r['end'] and r['start']<x['end']]} 
             reason=''
         except (ValueError,RuntimeError) as exc:
             permitted=set();feasible_keys=set();reason=str(exc)[:160];conflicts={}
@@ -713,7 +713,7 @@ elif page=='Visual approvals (pilot)':
     picture=base64.b64encode(image_path.read_bytes()).decode('ascii')
     requests_json=json.dumps(proposals).replace('</','<\\/')
     locations_json=json.dumps(locations).replace('</','<\\/')
-    markup="""<div id='va'><section class='queue'><h3>Submitted bookings</h3><p>Select or drag a booking</p><div id='queue'></div></section><section class='map'><img alt='GAP plant' src='data:image/png;base64,__IMAGE__'><div class='lane-labels'><span style='top:35%'>LANE 1</span><span style='top:51%'>LANE 2</span><span style='top:72%'>LANE 3</span><span style='top:94%'>LANE 4</span><span class='jetty'>JETTY</span></div><div id='targets'></div></section><aside><h3>Allocation preview</h3><div id='batch-list' aria-live='polite'></div><div id='preview' aria-live='polite'>Choose a booking and a location.</div><p class='note'>Preview only. No approval or monday.com write occurs.</p></aside></div>
+    markup="""<div id='va'><section class='queue'><h3>Submitted bookings</h3><p>Select or drag a booking</p><div id='queue'></div></section><section class='map'><img alt='GAP plant' src='data:image/png;base64,__IMAGE__'><div class='lane-labels'><span style='top:29%'>LANE 1</span><span style='top:49%'>LANE 2</span><span style='top:72%'>LANE 3</span><span style='top:94%'>LANE 4</span><span class='jetty'>JETTY</span></div><div id='targets'></div></section><aside><h3>Allocation preview</h3><div id='batch-list' aria-live='polite'></div><div id='preview' aria-live='polite'>Choose a booking and a location.</div><p class='note'>Preview only. No approval or monday.com write occurs.</p></aside></div>
 <style>
 #va{display:grid;grid-template-columns:190px minmax(0,1fr) 225px;gap:9px;font:12px system-ui;color:#1c234a}
 #va section,#va aside{border:1px solid #cbd4e3;border-radius:10px;padding:9px;background:#f8faff}
@@ -752,6 +752,7 @@ function propose(l){if(!current){preview.textContent='Select a pending booking f
     if(!conflicts.assigned.length)preview.append(node('p','None overlapping this booking period.'));
     conflicts.assigned.forEach(x=>preview.append(node('div',x.vehicle+' · '+x.number+' | '+x.name+' | '+x.department+' | '+x.status+' | '+x.period,'preview-row')));
     preview.append(node('h4','Competing unassigned requests ('+conflicts.pending.length+')'));
+    if(!conflicts.assigned.length&&!conflicts.pending.length){preview.append(node('h4','Other overlapping reservations (diagnostic)'));(conflicts.overlap||[]).forEach(x=>preview.append(node('div',x.vehicle+' '+x.number+' | '+x.status+' | '+x.lane+' / '+x.area+' | '+x.period,'preview-row')))}
     if(!conflicts.pending.length)preview.append(node('p','None for this location.'));
     conflicts.pending.forEach(x=>preview.append(node('div',x.vehicle+' · '+x.number+' | '+x.name+' | '+x.department+' | '+x.period,'preview-row')));
    }
