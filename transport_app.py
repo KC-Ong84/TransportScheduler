@@ -19,7 +19,7 @@ import pandas as pd
 import requests
 import streamlit as st
 from pathlib import Path
-from gap_capacity_engine import (parse_slot, load_rules, options as vehicle_options, durations as allowed_durations, slots as duration_slots, feasible, allowed_locations, Booking, normalize_vehicle, overlap)
+from gap_capacity_engine import (load_rules, options as vehicle_options, durations as allowed_durations, slots as duration_slots, feasible, allowed_locations, Booking, normalize_vehicle, overlap)
 
 TZ = ZoneInfo('Asia/Singapore')
 ACTIVE = {'Submitted', 'Confirmed', 'Approved'}
@@ -28,7 +28,7 @@ FIELDS = {'status':'Booking Status','department':'Department','requestor':'Reque
           'date':'Planned Arrival Date','slot':'Planned Timeslot','scheduled':'Scheduled Date',
           'cargo':'Cargo / Purpose','po':'PO / Container No','bay':'Assigned Bay / Area',
           'arrival':'Actual Arrival Time','departure':'Actual Departure Time',
-          'delivery':'Delivery Status','remark':'Rejection Remark','email':'App Requestor Email','lane':'Assigned Lane'}
+          'delivery':'Delivery Status','remark':'Rejection Remark','email':'App Requestor Email','duration':'Booking Duration','end':'Booking End','lane':'Assigned Lane'}
 ROLE_PAGES = {
  'Production':['Book transport','My bookings','Slot calendar'],
  'Purchasing':['Book transport','My bookings','Slot calendar'],
@@ -226,8 +226,6 @@ def start_of(item,cols):
     # monday date `text` is localized; use the ISO date in column `value`.
     day=planned_date(item,cols)
     slot=val(item,cols,'slot')
-    period=parse_slot(day,slot)
-    if period:return period[0].replace(tzinfo=TZ)
     m=re.search(r'(\d{1,2}):(\d{2})',slot)
     if day and m:
         try:return datetime.combine(day,time(int(m.group(1)),int(m.group(2))),TZ)
@@ -255,15 +253,10 @@ def requestor_ids(item,cols):
             if isinstance(x,dict) and x.get('kind')=='person' and x.get('id') is not None}
 
 
-def calculated_booking_end(item,cols):
-    period=parse_slot(planned_date(item,cols),val(item,cols,'slot'))
-    return period[1].replace(tzinfo=TZ) if period else None
-
-
 def records(items,cols):
     return [dict(id=i['id'],name=i['name'],url=i.get('url',''),start=start_of(i,cols),requestor_ids=requestor_ids(i,cols),
-                 **{key:val(i,cols,key) for key in ['status','department','requestor','transporter','mode','vehicle','cargo','po','bay','delivery','email','lane']},
-                 end=calculated_booking_end(i,cols),arrival=stamp(i,cols,'arrival'),departure=stamp(i,cols,'departure')) for i in items]
+                 **{key:val(i,cols,key) for key in ['status','department','requestor','transporter','mode','vehicle','cargo','po','bay','delivery','email','duration','lane']},
+                 end=stamp(i,cols,'end'),arrival=stamp(i,cols,'arrival'),departure=stamp(i,cols,'departure')) for i in items]
 
 
 @st.cache_data(show_spinner=False)
@@ -286,7 +279,7 @@ def booking_objects(rows,exclude=None):
         result.append(Booking(str(r['id']),normalize_vehicle(r['mode']),start,end,r['status'],
                               r.get('lane',''),r.get('bay',''),r.get('department','')))
     if errors:
-        raise RuntimeError('Active bookings missing vehicle type or valid Planned Timeslot: '+', '.join(errors[:12])+'. Backfill these records before enabling new capacity checks.')
+        raise RuntimeError('Active bookings missing vehicle type, valid start/end or duration data: '+', '.join(errors[:12])+'. Backfill these records before enabling new capacity checks.')
     return result
 
 
@@ -334,6 +327,36 @@ def post_rejection(item_id,reason):
     body='<p><strong>Rejection reason:</strong> '+html.escape(reason).replace('\n','<br>')+'</p>'
     return graphql('mutation($id:ID!,$body:String!){create_update(item_id:$id,body:$body){id}}',
                    {'id':str(item_id),'body':body})['create_update']
+
+
+def rejection_reasons(rows):
+    rejected=[str(r['id']) for r in rows if r['status'].strip().casefold()=='rejected']
+    if not rejected:return {}
+    # Query only the rejected items already authorized for this My Bookings view.
+    reasons={}
+    for i in range(0,len(rejected),50):
+        batch=rejected[i:i+50]
+        result=graphql('query($ids:[ID!]){items(ids:$ids){id updates(limit:25){text_body}}}',{'ids':batch})
+        for item in result.get('items',[]):
+            for update_entry in item.get('updates',[]):
+                body=update_entry.get('text_body') or ''
+                match=re.search(r'Rejection reason:\s*(.*)',body,re.IGNORECASE|re.DOTALL)
+                if match:
+                    reasons[str(item['id'])]=match.group(1).strip()
+                    break
+    return reasons
+
+
+def show_my_bookings(rows):
+    if not rows:
+        st.info('No matching bookings.');return
+    reasons=rejection_reasons(rows)
+    display=[]
+    for r in rows:
+        display.append({'Booking':r['name'],'Date / Time':r['start'].strftime('%d %b %Y %H:%M') if r['start'] else '',
+                        'Vehicle':r['vehicle'],'Status':r['status'],
+                        'Rejection reason':reasons.get(str(r['id']),'') if r['status'].strip().casefold()=='rejected' else ''})
+    st.dataframe(pd.DataFrame(display),hide_index=True,use_container_width=True)
 
 
 def show_table(rows, include_requestor=False):
@@ -577,7 +600,7 @@ try:
     data=records(items,cols)
 except RuntimeError as exc:
     st.error(str(exc));st.stop()
-missing=[FIELDS[k] for k in ['status','department','transporter','mode','vehicle','date','slot','cargo','po','lane'] if not cols.get(k)]
+missing=[FIELDS[k] for k in ['status','department','transporter','mode','vehicle','date','slot','cargo','po','duration','end','lane'] if not cols.get(k)]
 if missing:st.error('Missing columns: '+', '.join(missing));st.stop()
 now=datetime.now(TZ)
 st.title(page)
@@ -610,7 +633,7 @@ if page=='Dashboard':
             st.bar_chart(dated.groupby('Day').size())
 
 elif page=='Book transport':
-    st.info('Vehicle capacity is aggregated across compatible locations. The Scheduler assigns the location after submission.')
+    st.info('Available booking durations and timeslots depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
     rules=capacity_rules()
     dept=st.selectbox('Booking department',['Production','Purchasing'],key='booking_department') if role in ('Scheduler','Admin') else role
     if role in ('Production','Purchasing'):st.caption('Booking department: '+dept)
@@ -636,7 +659,6 @@ elif page=='Book transport':
     a.metric('Compatible capacity',capacity)
     b.metric('Existing bookings of this type',occupied_count)
     c.metric('Can accept booking','Yes' if available else 'No')
-    st.caption('Shared physical locations are checked across vehicle types; the count is not a guaranteed number of free locations.')
     if not available:st.error('No compatible physical allocation is available for this timeslot.')
     if start<datetime.now(TZ)+timedelta(hours=24):st.warning('Bookings must be submitted at least 24 hours ahead.')
     oauth_booker=role in ('Production','Purchasing')
@@ -691,7 +713,7 @@ elif page=='Book transport':
                 else:
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),
                             'transporter':transporter.strip(),'date':day,'slot':slot_label,
-                            'scheduled':start,
+                            'scheduled':start,'end':end,'duration':labels[minutes],
                             'cargo':cargo.strip(),'po':po.strip(),'email':email.strip()}
                     if fresh_cols.get('requestor'):
                         if fresh_cols['requestor']['type']=='people':fields['requestor']=requestor_id
@@ -705,8 +727,19 @@ elif page=='Slot calendar':
     rules=capacity_rules()
     try:bookings=booking_objects(data)
     except RuntimeError as exc:st.error(str(exc));st.stop()
-    vehicle=st.selectbox('Vehicle type',sorted({r.vehicle for r in rules}),key='calendar_vehicle')
-    duration_set=sorted({d for r in rules if r.vehicle==vehicle for d in r.durations})
+    if role in ('Production','Purchasing'):
+        calendar_dept=role
+        vehicle_list=vehicle_options(rules,calendar_dept)
+    else:
+        calendar_dept=None
+        vehicle_list=sorted({r.vehicle for r in rules})
+    if not vehicle_list:
+        st.error('No vehicle types are configured for this role.');st.stop()
+    vehicle=st.selectbox('Vehicle type',vehicle_list,key='calendar_vehicle')
+    duration_set=(allowed_durations(rules,vehicle,calendar_dept) if calendar_dept
+                  else sorted({d for r in rules if r.vehicle==vehicle for d in r.durations}))
+    if not duration_set:
+        st.error('No permitted booking durations for this vehicle.');st.stop()
     labels={30:'30 Minutes',60:'1 Hour',180:'3 Hours',1440:'Whole Day'}
     minutes=st.selectbox('Duration',duration_set,format_func=lambda d:labels[d],key='calendar_duration')
     view=st.radio('View',['Day','Week','Month'],horizontal=True)
@@ -728,7 +761,6 @@ elif page=='Slot calendar':
     if detail_allowed:
         st.subheader('Booking details')
         show_table([r for r in data if r['start'] and r['start'].date() in days and normalize_vehicle(r['mode'])==vehicle])
-    else:st.caption('Location and other vehicle details are hidden for Production and Purchasing.')
 elif page=='My bookings':
     if not cols.get('requestor'):
         st.error('Requestor column is missing from the board.')
@@ -739,7 +771,7 @@ elif page=='My bookings':
             st.stop()
         st.caption('Showing bookings assigned to your verified monday.com account.')
         if cols['requestor']['type']=='people':
-            show_table([r for r in data if uid in r['requestor_ids']])
+            show_my_bookings([r for r in data if uid in r['requestor_ids']])
         else:
             st.error('My Bookings requires the monday.com Requestor column to be a People column for reliable identity matching.')
     else:
@@ -753,10 +785,10 @@ elif page=='My bookings':
                 uid=st.selectbox('Requestor',list(lookup),
                     format_func=lambda x:f"{lookup[x]['name']} ({lookup[x].get('email') or 'no email'})")
                 if cols['requestor']['type']=='people':
-                    show_table([r for r in data if uid in r['requestor_ids']])
+                    show_my_bookings([r for r in data if uid in r['requestor_ids']])
                 else:
                     name=lookup[uid]['name'].strip().casefold()
-                    show_table([r for r in data if r['requestor'].strip().casefold()==name])
+                    show_my_bookings([r for r in data if r['requestor'].strip().casefold()==name])
         except RuntimeError as exc:
             st.error(f'Unable to retrieve monday.com requestors: {exc}')
 
