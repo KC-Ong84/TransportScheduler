@@ -35,7 +35,7 @@ ROLE_PAGES = {
  'Logistics':['Book transport','My bookings','Slot calendar'],
  'Scheduler':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals"],
  'Gate':["Today's arrivals"],
- 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup']}
+ 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup','Visual approvals (pilot)']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='GAP Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
@@ -632,6 +632,89 @@ if page=='Dashboard':
         if not dated.empty:
             dated['Day']=dated['start'].apply(lambda x:x.date())
             st.bar_chart(dated.groupby('Day').size())
+
+elif page=='Visual approvals (pilot)':
+    if role!='Admin':st.error('Admin access required.');st.stop()
+    import streamlit.components.v1 as components
+    from gap_capacity_engine import allowed_locations
+    st.info('Admin-only visual allocation pilot. Drag or tap a pending booking, then choose a location. This page does not change monday.com.')
+    rules=capacity_rules()
+    pending=sorted([r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')],
+                   key=lambda r:(r['start'],str(r['id'])))
+    all_keys=sorted({r.key for r in rules})
+    # Build a server-validated allocation matrix. Browser code only previews these results.
+    proposals=[]
+    for r in pending:
+        try:
+            other=booking_objects(data,exclude=r['id'])
+            duration=int((r['end']-r['start']).total_seconds()/60)
+            permitted={rule.key for rule in rules if rule.vehicle==normalize_vehicle(r['mode'])
+                       and rule.stakeholder==r['department']}
+            feasible_keys=set(allowed_locations(rules,other,normalize_vehicle(r['mode']),
+                r['start'].replace(tzinfo=None),r['end'].replace(tzinfo=None),duration,r['department']))
+            reason=''
+        except (ValueError,RuntimeError) as exc:
+            permitted=set();feasible_keys=set();reason=str(exc)[:160]
+        proposals.append({'id':str(r['id']),'name':r['name'],'vehicle':r['mode'],'number':r['vehicle'],
+                          'department':r['department'],'start':r['start'].strftime('%d %b %Y %H:%M'),
+                          'end':r['end'].strftime('%d %b %Y %H:%M'),'error':reason,
+                          'permitted':[list(k) for k in permitted],
+                          'available':[list(k) for k in feasible_keys]})
+    def map_position(key):
+        lane,area=key
+        if area=='Additive Decant Area':return (43,40) if 'Blending' in lane else (53,16)
+        if area=='Base Oil Tank':return (41,16) if 'Lane 1' in lane else (60,62)
+        if area=='FP Tank':return (37,16) if 'Lane 1' in lane else (29,62)
+        return {'Container Yard':(77,18),'Warehouse 1':(72,84),'Warehouse 2':(54,84),
+                'Warehouse 3':(36,84),'Container Bay':(24,84),'PM Unloading Area':(57,40),
+                'Base Oil Tank 1':(31,27),'Base Oil Tank 2':(31,40),
+                'Diesel Tank':(21,16),'LSMGO Tank':(21,40)}.get(area,(15,50))
+    locations=[{'lane':k[0],'area':k[1],'x':map_position(k)[0],'y':map_position(k)[1]} for k in all_keys]
+    image_path=Path(__file__).with_name('LayoutPlant.png')
+    if not image_path.exists():st.error('LayoutPlant.png is missing.');st.stop()
+    picture=base64.b64encode(image_path.read_bytes()).decode('ascii')
+    requests_json=json.dumps(proposals).replace('</','<\\/')
+    locations_json=json.dumps(locations).replace('</','<\\/')
+    markup="""<div id='va'><section class='queue'><h3>Submitted bookings</h3><p>Select or drag a booking</p><div id='queue'></div></section><section class='map'><img alt='GAP plant' src='data:image/png;base64,__IMAGE__'><div id='targets'></div></section><aside><h3>Allocation preview</h3><div id='preview' aria-live='polite'>Choose a booking and a location.</div><p class='note'>Preview only. No approval or monday.com write occurs.</p></aside></div>
+<style>
+#va{display:grid;grid-template-columns:190px minmax(0,1fr) 225px;gap:9px;font:12px system-ui;color:#1c234a}
+#va section,#va aside{border:1px solid #cbd4e3;border-radius:10px;padding:9px;background:#f8faff}
+#va .queue,#va aside{max-height:550px;overflow:auto}
+#va h3{margin:0 0 7px;font-size:16px}
+#va .queue p,#va .note{color:#637089;font-size:11px}
+#va .booking{width:100%;margin:4px 0;padding:7px;border:1px solid #94a3b8;border-radius:7px;background:#fff;text-align:left;cursor:grab;overflow-wrap:anywhere}
+#va .booking.active{outline:3px solid #f5821f}
+#va .booking strong,#va .booking small{display:block}
+#va .map{height:550px;position:relative;padding:0;overflow:hidden;background:#dfe5ed}
+#va .map img{width:100%;height:100%;object-fit:contain}
+#va #targets{position:absolute;inset:0}
+#va .target{position:absolute;transform:translate(-50%,-50%);border:2px solid #8b97a8;background:#fffdf4;color:#25314a;border-radius:8px;min-width:60px;max-width:96px;padding:5px;font-size:10px;overflow-wrap:anywhere;cursor:pointer;box-shadow:0 1px 5px #0005}
+#va .target.ok{background:#e6f9eb;border-color:#1e8543}#va .target.bad{background:#fce9ea;border-color:#bd3341}
+#va .target:focus-visible,#va .target:hover{outline:3px solid #f5821f;z-index:5}
+#va .preview-row{background:white;border:1px solid #d2d8e5;padding:8px;border-radius:7px;margin:7px 0;overflow-wrap:anywhere}
+@media(max-width:800px){#va{grid-template-columns:1fr}#va .queue{max-height:190px}#va .map{height:400px}#va aside{max-height:230px}}
+@media(prefers-color-scheme:dark){#va section,#va aside{background:#222a3b;color:#f3f6ff}}
+</style>
+<script>
+(()=>{const root=document.getElementById('va'),requests=__REQUESTS__,locations=__LOCATIONS__;
+const queue=root.querySelector('#queue'),targets=root.querySelector('#targets'),preview=root.querySelector('#preview');let current=null;
+function node(tag,text,cls){let n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
+function key(l){return JSON.stringify([l.lane,l.area])}
+function setCurrent(r){current=r;root.querySelectorAll('.booking').forEach(x=>x.classList.toggle('active',x.dataset.id===r.id));
+ root.querySelectorAll('.target').forEach(x=>{const k=x.dataset.key; x.classList.remove('ok','bad');x.classList.add(r.available.some(y=>JSON.stringify(y)===k)?'ok':'bad')});
+ preview.replaceChildren(node('p','Selected: '+r.name+' | '+r.vehicle+' | '+r.number));}
+function propose(l){if(!current){preview.textContent='Select a pending booking first.';return}
+ const permitted=current.permitted.some(x=>JSON.stringify(x)===key(l));const available=current.available.some(x=>JSON.stringify(x)===key(l));
+ preview.replaceChildren();preview.append(node('div',current.name+' · '+current.vehicle+' · '+current.number,'preview-row'),node('div',current.department+' | '+current.start+' to '+current.end,'preview-row'),node('div',l.lane+' | '+l.area,'preview-row'));
+ preview.append(node('strong',current.error||(!permitted?'Incompatible location':available?'Valid allocation preview (not saved)':'Capacity unavailable / competing FCFS reservations')));
+}
+requests.forEach(r=>{const b=node('button',undefined,'booking');b.type='button';b.draggable=true;b.dataset.id=r.id;b.append(node('strong',r.name),node('span',r.vehicle+' · '+r.number),node('small',r.department+' | '+r.start));b.addEventListener('click',()=>setCurrent(r));b.addEventListener('dragstart',e=>{setCurrent(r);e.dataTransfer.setData('text/plain',r.id);e.dataTransfer.effectAllowed='move'});queue.append(b)});
+locations.forEach(l=>{const b=node('button',l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
+if(requests.length)setCurrent(requests[0]);else preview.textContent='No Submitted bookings available for this preview.';})();
+</script>"""
+    markup=markup.replace('__IMAGE__',picture).replace('__REQUESTS__',requests_json).replace('__LOCATIONS__',locations_json)
+    components.html(markup,height=590,scrolling=False)
+    st.caption('Pilot: locations are mapped approximately. All feasibility flags are computed by the existing Python capacity engine for the current board snapshot. Final approval remains on Pending approvals.')
 
 elif page=='Plant layout mockup':
     if role!='Admin':st.error('Admin access required.');st.stop()
