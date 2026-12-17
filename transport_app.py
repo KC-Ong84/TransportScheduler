@@ -35,7 +35,7 @@ ROLE_PAGES = {
  'Logistics':['Book transport','My bookings','Slot calendar'],
  'Scheduler':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals"],
  'Gate':["Today's arrivals"],
- 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup']}
+ 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='GAP Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
