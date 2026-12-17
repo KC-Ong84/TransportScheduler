@@ -733,7 +733,7 @@ elif page=='Visual approvals (pilot)':
 #va .map{aspect-ratio:3/2;height:auto;position:relative;padding:0;overflow:hidden;background:#dfe5ed}
 #va .map img{width:100%;height:100%;object-fit:fill}
 #va #targets{position:absolute;inset:0}
-.lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #va .target{position:absolute;transform:translate(-50%,-50%);border:2px solid #8b97a8;background:#fffdf4;color:#25314a;border-radius:8px;min-width:60px;max-width:96px;padding:5px;font-size:10px;overflow-wrap:anywhere;cursor:pointer;box-shadow:0 1px 5px #0005}
+.lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #va .target[hidden]{display:none!important}#va .target{position:absolute;transform:translate(-50%,-50%);border:2px solid #8b97a8;background:#fffdf4;color:#25314a;border-radius:8px;min-width:60px;max-width:96px;padding:5px;font-size:10px;overflow-wrap:anywhere;cursor:pointer;box-shadow:0 1px 5px #0005}
 #va .target.ok{background:#e6f9eb;border-color:#1e8543}#va .target.bad{background:#fce9ea;border-color:#bd3341}
 #va .target:focus-visible,#va .target:hover{outline:3px solid #f5821f;z-index:5}
 #va .preview-row{background:white;border:1px solid #d2d8e5;padding:8px;border-radius:7px;margin:7px 0;overflow-wrap:anywhere}
@@ -746,7 +746,7 @@ const queue=root.querySelector('#queue'),targets=root.querySelector('#targets'),
 function node(tag,text,cls){let n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function key(l){return JSON.stringify([l.lane,l.area])}
 function setCurrent(r){current=r;root.querySelectorAll('.booking').forEach(x=>x.classList.toggle('active',x.dataset.id===r.id));
- root.querySelectorAll('.target').forEach(x=>{const k=x.dataset.key; x.classList.remove('ok','bad');x.classList.add(r.available.some(y=>JSON.stringify(y)===k)?'ok':'bad')});
+ root.querySelectorAll('.target').forEach(x=>{const k=x.dataset.key; x.hidden=!r.permitted.some(y=>JSON.stringify(y)===k);x.classList.remove('ok','bad');x.classList.add(r.available.some(y=>JSON.stringify(y)===k)?'ok':'bad')});
  preview.replaceChildren(node('p','Selected: '+r.name+' | '+r.vehicle+' | '+r.number),node('p','Booking period: '+r.start+' to '+r.end));}
 function renderBatch(){batch.replaceChildren(node('h4','Staged allocations ('+staged.size+')'));staged.forEach((v,k)=>{const row=node('div',v.name+' → '+v.lane+' / '+v.area,'preview-row');const remove=node('button','Remove');remove.type='button';remove.addEventListener('click',()=>{staged.delete(k);renderBatch()});row.append(remove);batch.append(row)});batch.append(node('p','Preview only: batch saving is not enabled.'))}
 function propose(l){if(!current){preview.textContent='Select a pending booking first.';return}
@@ -771,6 +771,59 @@ if(requests.length)setCurrent(requests[0]);else preview.textContent='No Submitte
     markup=markup.replace('__IMAGE__',picture).replace('__REQUESTS__',requests_json).replace('__LOCATIONS__',locations_json)
     components.html(markup,height=590,scrolling=False)
     st.caption('Pilot: locations are mapped approximately. All feasibility flags are computed by the existing Python capacity engine for the current board snapshot. Final approval remains on Pending approvals.')
+    st.subheader('Batch approval and save to monday.com')
+    st.caption('Use the validated selectors below to stage bookings for saving. The map drag-and-drop remains a visual preview; browser-only staged choices are not submitted to Python.')
+    staged=[]
+    for r in pending:
+        candidate=next((x for x in proposals if x['id']==str(r['id'])),None)
+        if not candidate:continue
+        choices=[tuple(k) for k in candidate['permitted']]
+        labels={k:f'{k[0]} | {k[1]}' for k in choices}
+        with st.container():
+            col_a,col_b=st.columns([2,3])
+            col_a.write(f"**{r['name']}** · {r['mode']} · {r['vehicle']}")
+            col_a.caption(f"{r['start']:%d %b %Y %H:%M} to {r['end']:%d %b %Y %H:%M}")
+            choice=col_b.selectbox('Proposed assignment',options=[None]+choices,
+                format_func=lambda k:'Do not stage' if k is None else labels[k],key=f'visual_batch_{r["id"]}')
+            if choice is not None:staged.append((str(r['id']),choice))
+    if staged:
+        st.write('**Staged assignments:**',len(staged))
+        st.dataframe([{'Booking':next(r['name'] for r in pending if str(r['id'])==item),
+                       'Lane':loc[0],'Location':loc[1]} for item,loc in staged],hide_index=True)
+    confirmation=st.checkbox('I have reviewed these assignments and want to confirm them in monday.com',key='visual_batch_ack')
+    if st.button('Confirm staged bookings in monday.com',type='primary',disabled=not staged or not confirmation):
+        successes=[];failures=[]
+        try:
+            _,fresh_cols,raw=load_board(bid)
+            fresh=records(raw,fresh_cols)
+            # Validate against the full current board for each write. Successfully confirmed
+            # items are re-read on the next iteration. No false all-or-nothing claim.
+            for item_id,loc in staged:
+                try:
+                    _,fresh_cols,raw=load_board(bid)
+                    fresh=records(raw,fresh_cols)
+                    target=next((x for x in fresh if str(x['id'])==item_id),None)
+                    if not target or target['status'].strip().casefold()!='submitted':
+                        raise ValueError('Booking is no longer Submitted')
+                    if not target.get('start') or not target.get('end'):
+                        raise ValueError('Missing booking period')
+                    remaining=booking_objects(fresh,exclude=item_id)
+                    mins=int((target['end']-target['start']).total_seconds()/60)
+                    valid=allowed_locations(rules,remaining,normalize_vehicle(target['mode']),
+                        target['start'].replace(tzinfo=None),target['end'].replace(tzinfo=None),mins,target['department'])
+                    if loc not in valid:raise ValueError('Location unavailable under current FCFS reservations')
+                    update(bid,item_id,values(fresh_cols,{'status':'Confirmed','lane':loc[0],'bay':loc[1]}))
+                    successes.append(item_id)
+                except (ValueError,RuntimeError,KeyError) as exc:
+                    failures.append((item_id,str(exc)))
+            cached_board.clear()
+            if successes:st.success(f'{len(successes)} booking(s) confirmed in monday.com.')
+            if failures:
+                st.error(f'{len(failures)} booking(s) not confirmed. Other successful updates were not rolled back.')
+                st.dataframe([{'Booking ID':i,'Reason':reason} for i,reason in failures],hide_index=True)
+            if successes and not failures:st.info('Refresh bookings to view the confirmed allocations.')
+        except (RuntimeError,ValueError) as exc:st.error(f'Unable to load fresh monday.com data: {exc}')
+
 
 elif page=='Plant layout mockup':
     if role!='Admin':st.error('Admin access required.');st.stop()
