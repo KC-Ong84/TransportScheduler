@@ -686,8 +686,8 @@ elif page=='Visual approvals (pilot)':
                     if str(other_row['id'])==str(r['id']) or not is_active(other_row['status']):continue
                     if not other_row.get('start') or not other_row.get('end'):continue
                     if not (other_row['start']<r['end'] and r['start']<other_row['end']):continue
-                    assigned=(other_row.get('lane'),other_row.get('bay'))
-                    if assigned==key:
+                    assigned=((other_row.get('lane') or '').strip(),(other_row.get('bay') or '').strip())
+                    if assigned==tuple(str(v).strip() for v in key):
                         fixed.append(other_row)
                     elif not (other_row.get('lane') and other_row.get('bay')) and any(
                         rule.key==key and rule.stakeholder==other_row['department']
@@ -713,7 +713,7 @@ elif page=='Visual approvals (pilot)':
     picture=base64.b64encode(image_path.read_bytes()).decode('ascii')
     requests_json=json.dumps(proposals).replace('</','<\\/')
     locations_json=json.dumps(locations).replace('</','<\\/')
-    markup="""<div id='va'><section class='queue'><h3>Submitted bookings</h3><p>Select or drag a booking</p><div id='queue'></div></section><section class='map'><img alt='GAP plant' src='data:image/png;base64,__IMAGE__'><div id='targets'></div></section><aside><h3>Allocation preview</h3><div id='preview' aria-live='polite'>Choose a booking and a location.</div><p class='note'>Preview only. No approval or monday.com write occurs.</p></aside></div>
+    markup="""<div id='va'><section class='queue'><h3>Submitted bookings</h3><p>Select or drag a booking</p><div id='queue'></div></section><section class='map'><img alt='GAP plant' src='data:image/png;base64,__IMAGE__'><div class='lane-labels'><span style='top:35%'>LANE 1</span><span style='top:51%'>LANE 2</span><span style='top:72%'>LANE 3</span><span style='top:94%'>LANE 4</span><span class='jetty'>JETTY</span></div><div id='targets'></div></section><aside><h3>Allocation preview</h3><div id='batch-list' aria-live='polite'></div><div id='preview' aria-live='polite'>Choose a booking and a location.</div><p class='note'>Preview only. No approval or monday.com write occurs.</p></aside></div>
 <style>
 #va{display:grid;grid-template-columns:190px minmax(0,1fr) 225px;gap:9px;font:12px system-ui;color:#1c234a}
 #va section,#va aside{border:1px solid #cbd4e3;border-radius:10px;padding:9px;background:#f8faff}
@@ -726,7 +726,7 @@ elif page=='Visual approvals (pilot)':
 #va .map{aspect-ratio:3/2;height:auto;position:relative;padding:0;overflow:hidden;background:#dfe5ed}
 #va .map img{width:100%;height:100%;object-fit:fill}
 #va #targets{position:absolute;inset:0}
-#va .target{position:absolute;transform:translate(-50%,-50%);border:2px solid #8b97a8;background:#fffdf4;color:#25314a;border-radius:8px;min-width:60px;max-width:96px;padding:5px;font-size:10px;overflow-wrap:anywhere;cursor:pointer;box-shadow:0 1px 5px #0005}
+.lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #va .target{position:absolute;transform:translate(-50%,-50%);border:2px solid #8b97a8;background:#fffdf4;color:#25314a;border-radius:8px;min-width:60px;max-width:96px;padding:5px;font-size:10px;overflow-wrap:anywhere;cursor:pointer;box-shadow:0 1px 5px #0005}
 #va .target.ok{background:#e6f9eb;border-color:#1e8543}#va .target.bad{background:#fce9ea;border-color:#bd3341}
 #va .target:focus-visible,#va .target:hover{outline:3px solid #f5821f;z-index:5}
 #va .preview-row{background:white;border:1px solid #d2d8e5;padding:8px;border-radius:7px;margin:7px 0;overflow-wrap:anywhere}
@@ -735,16 +735,18 @@ elif page=='Visual approvals (pilot)':
 </style>
 <script>
 (()=>{const root=document.getElementById('va'),requests=__REQUESTS__,locations=__LOCATIONS__;
-const queue=root.querySelector('#queue'),targets=root.querySelector('#targets'),preview=root.querySelector('#preview');let current=null;
+const queue=root.querySelector('#queue'),targets=root.querySelector('#targets'),preview=root.querySelector('#preview'),batch=root.querySelector('#batch-list');let current=null;const staged=new Map();
 function node(tag,text,cls){let n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function key(l){return JSON.stringify([l.lane,l.area])}
 function setCurrent(r){current=r;root.querySelectorAll('.booking').forEach(x=>x.classList.toggle('active',x.dataset.id===r.id));
  root.querySelectorAll('.target').forEach(x=>{const k=x.dataset.key; x.classList.remove('ok','bad');x.classList.add(r.available.some(y=>JSON.stringify(y)===k)?'ok':'bad')});
- preview.replaceChildren(node('p','Selected: '+r.name+' | '+r.vehicle+' | '+r.number));}
+ preview.replaceChildren(node('p','Selected: '+r.name+' | '+r.vehicle+' | '+r.number),node('p','Booking period: '+r.start+' to '+r.end));}
+function renderBatch(){batch.replaceChildren(node('h4','Staged allocations ('+staged.size+')'));staged.forEach((v,k)=>{const row=node('div',v.name+' → '+v.lane+' / '+v.area,'preview-row');const remove=node('button','Remove');remove.type='button';remove.addEventListener('click',()=>{staged.delete(k);renderBatch()});row.append(remove);batch.append(row)});batch.append(node('p','Preview only: batch saving is not enabled.'))}
 function propose(l){if(!current){preview.textContent='Select a pending booking first.';return}
  const permitted=current.permitted.some(x=>JSON.stringify(x)===key(l));const available=current.available.some(x=>JSON.stringify(x)===key(l));
  preview.replaceChildren();preview.append(node('div',current.name+' · '+current.vehicle+' · '+current.number,'preview-row'),node('div',current.department+' | '+current.start+' to '+current.end,'preview-row'),node('div',l.lane+' | '+l.area,'preview-row'));
    preview.append(node('strong',current.error||(!permitted?'Incompatible location':available?'Valid allocation preview (not saved)':'Capacity unavailable / competing FCFS reservations')));
+   if(permitted&&available){const stage=node('button','Stage this allocation');stage.type='button';stage.addEventListener('click',()=>{staged.set(current.id,{name:current.name,lane:l.lane,area:l.area});renderBatch()});preview.append(stage)}
    if(permitted){const conflicts=(current.conflicts||{})[key(l)]||{assigned:[],pending:[]};
     preview.append(node('h4','Existing assigned bookings ('+conflicts.assigned.length+')'));
     if(!conflicts.assigned.length)preview.append(node('p','None overlapping this booking period.'));
@@ -755,7 +757,7 @@ function propose(l){if(!current){preview.textContent='Select a pending booking f
    }
 }
 requests.forEach(r=>{const b=node('button',undefined,'booking');b.type='button';b.draggable=true;b.dataset.id=r.id;b.append(node('strong',r.name),node('span',r.vehicle+' · '+r.number),node('small',r.department+' | '+r.start));b.addEventListener('click',()=>setCurrent(r));b.addEventListener('dragstart',e=>{setCurrent(r);e.dataTransfer.setData('text/plain',r.id);e.dataTransfer.effectAllowed='move'});queue.append(b)});
-locations.forEach(l=>{const b=node('button',l.area==='FP Tank' ? 'Lane '+l.lane.match(/Lane (\d+)/)[1]+' FP Tank' : l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
+renderBatch();locations.forEach(l=>{const b=node('button',l.area==='FP Tank' ? 'Lane '+l.lane.match(/Lane (\d+)/)[1]+' FP Tank' : l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
 if(requests.length)setCurrent(requests[0]);else preview.textContent='No Submitted bookings available for this preview.';})();
 </script>"""
     markup=markup.replace('__IMAGE__',picture).replace('__REQUESTS__',requests_json).replace('__LOCATIONS__',locations_json)
@@ -806,7 +808,7 @@ elif page=='Plant layout mockup':
 #plant-ui .map{aspect-ratio:3/2;height:auto;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
 #plant-ui .map img{width:100%;height:100%;object-fit:fill;display:block}
 #plant-ui #markers{position:absolute;inset:0}
-#plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;min-width:66px;max-width:104px;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
+.lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;min-width:66px;max-width:104px;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
 #plant-ui .mark.full{border-color:#b42332;background:#fff0f1;color:#8e1726}
 #plant-ui .mark.partial{border-color:#c78c12;background:#fff8dc;color:#704d0b}
 #plant-ui .mark:hover,#plant-ui .mark:focus-visible{outline:3px solid #f5821f;z-index:5}
