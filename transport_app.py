@@ -727,6 +727,116 @@ elif page=='Book transport':
                     st.success(f'Booking submitted: {result["id"]}')
                     if result.get('url'):st.link_button('Open booking in monday.com',result['url'])
             except (RuntimeError,ValueError) as exc:st.error(str(exc))
+elif page=='Slot calendar' and role in ('Scheduler','Admin'):
+    # Read-only location calendar. Only confirmed/approved records occupy physical space.
+    from gap_capacity_engine import booking_pools, pools
+    rules=capacity_rules()
+    all_locations=sorted({r.key for r in rules})
+    lanes=sorted({lane for lane,area in all_locations})
+    lane=st.selectbox('Assigned Lane',lanes,key='scheduler_calendar_lane')
+    areas=sorted({area for ln,area in all_locations if ln==lane})
+    area=st.selectbox('Assigned Bay / Area',areas,key='scheduler_calendar_area')
+    location=(lane,area)
+    capacity_by_pool=pools(rules)
+    loc_pools={k:v for k,v in capacity_by_pool.items() if k[0]==location}
+    physical_capacity=sum(loc_pools.values())
+    view=st.radio('View',['Day','Week','Month'],horizontal=True,key='scheduler_calendar_view')
+    chosen=st.date_input('Reference date',datetime.now(TZ).date(),key='scheduler_calendar_date')
+    if view=='Day':days=[chosen]
+    elif view=='Week':days=[chosen-timedelta(days=chosen.weekday())+timedelta(days=i) for i in range(7)]
+    else:
+        first=chosen.replace(day=1)
+        next_month=(first.replace(day=28)+timedelta(days=4)).replace(day=1)
+        days=[first+timedelta(days=i) for i in range((next_month-first).days)]
+    # Booking IDs map directly to board records, preserving all vehicle types.
+    confirmed=[r for r in data if r['status'].strip().casefold() in ('confirmed','approved')
+               and r.get('start') and r.get('end') and (r.get('lane'),r.get('bay'))==location]
+    pending=[]
+    for r in data:
+        if r['status'].strip().casefold()!='submitted' or not r.get('start') or not r.get('end'):
+            continue
+        if r.get('lane') and r.get('bay'):
+            if (r['lane'],r['bay'])!=location:continue
+        elif not any(rule.key==location and rule.stakeholder==r['department']
+                     and rule.vehicle==normalize_vehicle(r['mode']) for rule in rules):
+            continue
+        pending.append(r)
+    def overlaps_hour(r,d,h):
+        start=datetime.combine(d,time(h),tzinfo=TZ)
+        end=start+timedelta(hours=1)
+        return r['start']<end and start<r['end']
+    def hour_status(d,h):
+        fixed=[r for r in confirmed if overlaps_hour(r,d,h)]
+        competing=[r for r in pending if overlaps_hour(r,d,h)]
+        # Confirmed occupancy is a physical count; pending is only potential competition.
+        occupied=len(fixed)
+        status='Full' if occupied>=physical_capacity else 'Pending competition' if competing else 'Available'
+        labels=', '.join(f"{r['mode']} ({r['vehicle']})" for r in fixed)
+        return {'Time':f'{h:02d}:00','Confirmed':occupied,'Capacity':physical_capacity,
+                'Pending competing':len(competing),'Vehicle bookings':labels,'Status':status}
+    st.caption('Confirmed vehicles occupy the selected location. Submitted requests are shown as potential competition, not assigned occupancy.')
+    if view=='Day':
+        st.dataframe(pd.DataFrame([hour_status(chosen,h) for h in range(9,22)]),
+                     hide_index=True,use_container_width=True)
+    elif view=='Week':
+        grid=[]
+        for h in range(9,22):
+            row={'Hour':f'{h:02d}:00'}
+            for d in days:
+                x=hour_status(d,h)
+                row[d.strftime('%a %d %b')]=(f"{x['Confirmed']}/{x['Capacity']} | "
+                    + (x['Vehicle bookings'] or x['Status']))
+            grid.append(row)
+        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
+    else:
+        first=chosen.replace(day=1)
+        st.subheader(first.strftime('%B %Y'))
+        headings=st.columns(7)
+        for col,name in zip(headings,['Mon','Tue','Wed','Thu','Fri','Sat','Sun']):col.markdown('**'+name+'**')
+        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(first.year,first.month):
+            columns=st.columns(7)
+            for col,d in zip(columns,week):
+                if d.month!=first.month:
+                    col.caption(d.strftime('%d %b'));continue
+                day_start=datetime.combine(d,time.min,tzinfo=TZ)
+                day_end=day_start+timedelta(days=1)
+                cf=[r for r in confirmed if r['start']<day_end and r['end']>day_start]
+                pdg=[r for r in pending if r['start']<day_end and r['end']>day_start]
+                col.markdown('**'+str(d.day)+'**')
+                col.caption(f'{len(cf)} confirmed | {len(pdg)} pending')
+        st.caption('Select a date and switch to Day view for hourly vehicle details.')
+    day_start=datetime.combine(min(days),time.min,tzinfo=TZ)
+    day_end=datetime.combine(max(days)+timedelta(days=1),time.min,tzinfo=TZ)
+    fixed_visible=[r for r in confirmed if r['start']<day_end and r['end']>day_start]
+    pending_visible=[r for r in pending if r['start']<day_end and r['end']>day_start]
+    st.subheader('Confirmed bookings at this location')
+    def booking_rows(rows):
+        return [{'Booking':r['name'],'Vehicle Type':r['mode'],'Vehicle Number':r['vehicle'],
+                 'Department':r['department'],'Requestor':r['requestor'],
+                 'Start':r['start'].strftime('%d %b %Y %H:%M'),
+                 'End':r['end'].strftime('%d %b %Y %H:%M'),
+                 'Duration':r['duration'],'Status':r['status']} for r in rows]
+    if fixed_visible:st.dataframe(pd.DataFrame(booking_rows(fixed_visible)),hide_index=True,use_container_width=True)
+    else:st.info('No confirmed bookings at this location during the selected period.')
+    with st.expander(f'Pending competing requests ({len(pending_visible)})'):
+        if pending_visible:st.dataframe(pd.DataFrame(booking_rows(pending_visible)),hide_index=True,use_container_width=True)
+        else:st.caption('No pending requests compete for this location in the selected period.')
+    detail_list=fixed_visible+pending_visible
+    if detail_list:
+        selected_id=st.selectbox('View booking details',[str(r['id']) for r in detail_list],
+            format_func=lambda i:next(f"{r['name']} | {r['mode']} | {r['status']}" for r in detail_list if str(r['id'])==i),
+            key='scheduler_calendar_detail')
+        selected=next(r for r in detail_list if str(r['id'])==selected_id)
+        fields={'Booking description':selected['name'],'Vehicle Type':selected['mode'],
+                'Vehicle Number':selected['vehicle'],'Department':selected['department'],
+                'Requestor':selected['requestor'],'Transporter':selected['transporter'],
+                'Start':str(selected['start']),'End':str(selected['end']),
+                'Duration':selected['duration'],'Status':selected['status'],
+                'Assigned Lane':selected['lane'],'Assigned Bay / Area':selected['bay'],
+                'PO / Container Number':selected['po'],'Cargo / Purpose':selected['cargo']}
+        st.dataframe(pd.DataFrame([{'Field':k,'Value':v} for k,v in fields.items()]),
+                     hide_index=True,use_container_width=True)
+
 elif page=='Slot calendar':
     rules=capacity_rules()
     try:bookings=booking_objects(data)
@@ -764,7 +874,7 @@ elif page=='Slot calendar':
             line={'Hour':f'{h:02d}:00'}
             for d in days:
                 x=hour_info(d,h)
-                line[d.strftime('%a %d %b')]=f"{x['Occupied']}/{x['Capacity']}" if x['Availability']!='Not bookable' else 'Not bookable'
+                line[d.strftime('%a %d %b')]=f"{x['Competing']}/{x['Capacity']}" if x['Availability']!='Not bookable' else 'Not bookable'
             grid.append(line)
         st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
     else:
