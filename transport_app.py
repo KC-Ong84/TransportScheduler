@@ -350,6 +350,8 @@ def show_my_bookings(rows):
                         'End':r['end'].strftime('%d %b %Y %H:%M') if r.get('end') else 'Missing',
                         'Duration':r.get('duration',''),
                         'Vehicle':r['vehicle'],'Status':r['status'],
+                        'Assigned Lane':r.get('lane',''),
+                        'Assigned Bay / Area':r.get('bay',''),
                         'Rejection reason':reasons.get(str(r['id']),'') if r['status'].strip().casefold()=='rejected' else ''})
     st.dataframe(pd.DataFrame(entries),hide_index=True,use_container_width=True)
 
@@ -821,7 +823,7 @@ elif page=='My bookings':
                  'Assigned bay / area':selected['bay'],'Delivery status':selected['delivery'],
                  'Requestor email':selected['email'],'Rejection reason':selected.get('remark','')}
         st.dataframe(pd.DataFrame([{'Field':k,'Value':v} for k,v in details.items()]),hide_index=True,use_container_width=True)
-       # Changes to the time slot, date, vehicle type, department and requestor are prohibited.
+        # Changes to the time slot, date, vehicle type, department and requestor are prohibited.
         editable=selected['status']=='Submitted' and selected['start'] and selected['start']>=datetime.now(TZ)+timedelta(hours=24)
         if not editable:
             st.info('Only Submitted bookings can be edited or cancelled at least 24 hours before their start. For cancellation of a Confirmed booking, please contact Lestor directly.')
