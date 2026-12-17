@@ -559,6 +559,24 @@ def login():
     st.stop()
 
 
+def plant_position(key):
+    lane, area = key
+    if area == 'Additive Decant Area 1': return (40, 69)
+    if area == 'Additive Decant Area 2': return (55, 69)
+    if area == 'PM Unloading Area': return (29, 79)
+    if area == 'Container Yard': return (23, 17)
+    if area == 'Warehouse 1': return (74, 16)
+    if area == 'Warehouse 2': return (58, 16)
+    if area == 'Warehouse 3': return (43, 16)
+    if area == 'Container Bay': return (31, 16)
+    if area == 'Base Oil Tank 1': return (56, 86)
+    if area == 'Base Oil Tank 2': return (67, 86)
+    if area == 'Diesel Tank': return (78, 86)
+    if area == 'LSMGO Tank': return (83, 42)
+    if area == 'Base Oil Tank': return (56, 42) if 'Lane 1' in lane else (72, 69)
+    if area == 'FP Tank': return (70, 42) if 'Lane 1' in lane else (83, 69)
+    return (50, 50)
+
 # The OAuth callback returns to the root Streamlit URL with code and state.
 # Handle it before showing any page, and do not echo tokens or codes.
 auth_error=finish_monday_oauth()
@@ -652,24 +670,35 @@ elif page=='Visual approvals (pilot)':
                        and rule.stakeholder==r['department']}
             feasible_keys=set(allowed_locations(rules,other,normalize_vehicle(r['mode']),
                 r['start'].replace(tzinfo=None),r['end'].replace(tzinfo=None),duration,r['department']))
+            conflicts={}
+            for key in permitted:
+                fixed=[]; unassigned=[]
+                for other_row in data:
+                    if str(other_row['id'])==str(r['id']) or not is_active(other_row['status']):continue
+                    if not other_row.get('start') or not other_row.get('end'):continue
+                    if not (other_row['start']<r['end'] and r['start']<other_row['end']):continue
+                    assigned=(other_row.get('lane'),other_row.get('bay'))
+                    if assigned==key:
+                        fixed.append(other_row)
+                    elif not (other_row.get('lane') and other_row.get('bay')) and any(
+                        rule.key==key and rule.stakeholder==other_row['department']
+                        and rule.vehicle==normalize_vehicle(other_row['mode']) for rule in rules):
+                        unassigned.append(other_row)
+                def detail(x):
+                    return {'name':x['name'],'vehicle':x['mode'],'number':x['vehicle'],
+                            'department':x['department'],'status':x['status'],
+                            'period':f"{x['start']:%d %b %H:%M} to {x['end']:%d %b %H:%M}"}
+                conflicts[json.dumps(list(key))]={'assigned':[detail(x) for x in fixed],
+                                                   'pending':[detail(x) for x in unassigned]}
             reason=''
         except (ValueError,RuntimeError) as exc:
-            permitted=set();feasible_keys=set();reason=str(exc)[:160]
+            permitted=set();feasible_keys=set();reason=str(exc)[:160];conflicts={}
         proposals.append({'id':str(r['id']),'name':r['name'],'vehicle':r['mode'],'number':r['vehicle'],
                           'department':r['department'],'start':r['start'].strftime('%d %b %Y %H:%M'),
                           'end':r['end'].strftime('%d %b %Y %H:%M'),'error':reason,
                           'permitted':[list(k) for k in permitted],
-                          'available':[list(k) for k in feasible_keys]})
-    def map_position(key):
-        lane,area=key
-        if area=='Additive Decant Area':return (43,40) if 'Blending' in lane else (53,16)
-        if area=='Base Oil Tank':return (41,16) if 'Lane 1' in lane else (60,62)
-        if area=='FP Tank':return (37,16) if 'Lane 1' in lane else (29,62)
-        return {'Container Yard':(77,18),'Warehouse 1':(72,84),'Warehouse 2':(54,84),
-                'Warehouse 3':(36,84),'Container Bay':(24,84),'PM Unloading Area':(57,40),
-                'Base Oil Tank 1':(31,27),'Base Oil Tank 2':(31,40),
-                'Diesel Tank':(21,16),'LSMGO Tank':(21,40)}.get(area,(15,50))
-    locations=[{'lane':k[0],'area':k[1],'x':map_position(k)[0],'y':map_position(k)[1]} for k in all_keys]
+                          'available':[list(k) for k in feasible_keys],'conflicts':conflicts})
+    locations=[{'lane':k[0],'area':k[1],'x':plant_position(k)[0],'y':plant_position(k)[1]} for k in all_keys]
     image_path=Path(__file__).with_name('LayoutPlant.png')
     if not image_path.exists():st.error('LayoutPlant.png is missing.');st.stop()
     picture=base64.b64encode(image_path.read_bytes()).decode('ascii')
@@ -685,8 +714,8 @@ elif page=='Visual approvals (pilot)':
 #va .booking{width:100%;margin:4px 0;padding:7px;border:1px solid #94a3b8;border-radius:7px;background:#fff;text-align:left;cursor:grab;overflow-wrap:anywhere}
 #va .booking.active{outline:3px solid #f5821f}
 #va .booking strong,#va .booking small{display:block}
-#va .map{height:550px;position:relative;padding:0;overflow:hidden;background:#dfe5ed}
-#va .map img{width:100%;height:100%;object-fit:contain}
+#va .map{aspect-ratio:3/2;height:auto;position:relative;padding:0;overflow:hidden;background:#dfe5ed}
+#va .map img{width:100%;height:100%;object-fit:fill}
 #va #targets{position:absolute;inset:0}
 #va .target{position:absolute;transform:translate(-50%,-50%);border:2px solid #8b97a8;background:#fffdf4;color:#25314a;border-radius:8px;min-width:60px;max-width:96px;padding:5px;font-size:10px;overflow-wrap:anywhere;cursor:pointer;box-shadow:0 1px 5px #0005}
 #va .target.ok{background:#e6f9eb;border-color:#1e8543}#va .target.bad{background:#fce9ea;border-color:#bd3341}
@@ -706,7 +735,15 @@ function setCurrent(r){current=r;root.querySelectorAll('.booking').forEach(x=>x.
 function propose(l){if(!current){preview.textContent='Select a pending booking first.';return}
  const permitted=current.permitted.some(x=>JSON.stringify(x)===key(l));const available=current.available.some(x=>JSON.stringify(x)===key(l));
  preview.replaceChildren();preview.append(node('div',current.name+' · '+current.vehicle+' · '+current.number,'preview-row'),node('div',current.department+' | '+current.start+' to '+current.end,'preview-row'),node('div',l.lane+' | '+l.area,'preview-row'));
- preview.append(node('strong',current.error||(!permitted?'Incompatible location':available?'Valid allocation preview (not saved)':'Capacity unavailable / competing FCFS reservations')));
+   preview.append(node('strong',current.error||(!permitted?'Incompatible location':available?'Valid allocation preview (not saved)':'Capacity unavailable / competing FCFS reservations')));
+   if(permitted){const conflicts=(current.conflicts||{})[key(l)]||{assigned:[],pending:[]};
+    preview.append(node('h4','Existing assigned bookings ('+conflicts.assigned.length+')'));
+    if(!conflicts.assigned.length)preview.append(node('p','None overlapping this booking period.'));
+    conflicts.assigned.forEach(x=>preview.append(node('div',x.vehicle+' · '+x.number+' | '+x.name+' | '+x.department+' | '+x.status+' | '+x.period,'preview-row')));
+    preview.append(node('h4','Competing unassigned requests ('+conflicts.pending.length+')'));
+    if(!conflicts.pending.length)preview.append(node('p','None for this location.'));
+    conflicts.pending.forEach(x=>preview.append(node('div',x.vehicle+' · '+x.number+' | '+x.name+' | '+x.department+' | '+x.period,'preview-row')));
+   }
 }
 requests.forEach(r=>{const b=node('button',undefined,'booking');b.type='button';b.draggable=true;b.dataset.id=r.id;b.append(node('strong',r.name),node('span',r.vehicle+' · '+r.number),node('small',r.department+' | '+r.start));b.addEventListener('click',()=>setCurrent(r));b.addEventListener('dragstart',e=>{setCurrent(r);e.dataTransfer.setData('text/plain',r.id);e.dataTransfer.effectAllowed='move'});queue.append(b)});
 locations.forEach(l=>{const b=node('button',l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
@@ -728,44 +765,8 @@ elif page=='Plant layout mockup':
     finish=begin+timedelta(hours=1)
     capacity=pools(rules)
     all_keys=sorted({r.key for r in rules})
-    # Relative positions on the supplied refined portrait image. The zone cards are
-    # approximate click targets; validate exact boundaries before drag-and-drop.
-    zones=[
-      ('Lane 4','Container Yard',15,19),('Lane 3 (Big Warehouse)','PM Unloading Area',14,40),
-      ('Lane 1 (Tank Farm)','Base Oil Tank',14,49),('Lane 1 (Tank Farm)','FP Tank',14,59),
-      ('Lane 3 (Big Warehouse)','PM Unloading Area',14,40),
-      ('Lane 3 (Small Warehouse)','Additive Decant Area',38,35),
-      ('Lane 3 (Blending Tank)','Additive Decant Area',38,52),
-      ('Lane 2 (Tank Farm)','Base Oil Tank 1',19,69),
-      ('Lane 2 (Tank Farm)','Base Oil Tank 2',41,69),
-      ('Lane 4 (Tank Farm)','Diesel Tank',19,79),('Jetty','LSMGO Tank',40,79),
-      ('Lane 1 (Tank Farm)','Base Oil Tank',61,35),('Lane 1 (Tank Farm)','FP Tank',61,68),
-      ('Lane 1 (Warehouse)','Warehouse 1',84,30),('Lane 1 (Warehouse)','Warehouse 2',84,47),
-      ('Lane 1 (Warehouse)','Warehouse 3',84,63),('Lane 1 (Warehouse)','Container Bay',84,77),
-      ('Lane 3 (Container Yard)','Container Yard',16,19),
-      ('Lane 3 (Big Warehouse)','Additive Decant Area',38,35),
-      ('Lane 3 (Blending Tank)','Additive Decant Area',38,52),
-      ('Jetty','LSMGO Tank',40,79),
-    ]
-    # Use master keys, not a guessed map label, as the physical identity.
-    # Multiple zone keys may share one visual marker until exact coordinates are verified.
-    placements={
-      'Container Yard':(15,19),'Warehouse 1':(84,30),'Warehouse 2':(84,47),
-      'Warehouse 3':(84,63),'Container Bay':(84,77),'PM Unloading Area':(14,40),
-      'Additive Decant Area':(38,47),'Base Oil Tank 1':(19,69),
-      'Base Oil Tank 2':(41,69),'Diesel Tank':(19,79),'LSMGO Tank':(40,79),
-    }
-    def position(key):
-        lane,area=key
-        if area=='Additive Decant Area':return (43,40) if 'Blending' in lane else (53,16)
-        if area=='Base Oil Tank':return (41,16) if 'Lane 1' in lane else (60,62)
-        if area=='FP Tank':return (37,16) if 'Lane 1' in lane else (29,62)
-        points={'Container Yard':(77,18),'Warehouse 1':(72,84),
-                'Warehouse 2':(54,84),'Warehouse 3':(36,84),
-                'Container Bay':(24,84),'PM Unloading Area':(57,40),
-                'Base Oil Tank 1':(31,27),'Base Oil Tank 2':(31,40),
-                'Diesel Tank':(21,16),'LSMGO Tank':(21,40)}
-        return points.get(area,(15,50))
+    # Positions refer to the clean 3:2 engineering-layout illustration.
+    position=plant_position
     def relevant(r,key):
         return (r.get('lane'),r.get('bay'))==key
     def competes(r,key):
@@ -793,8 +794,8 @@ elif page=='Plant layout mockup':
     markup="""<div id="plant-ui"><div class="map"><img alt="GAP plant layout" src="data:image/png;base64,__IMAGE__"><div id="markers"></div></div><aside><h3 id="title">Select a location</h3><div id="detail" aria-live="polite">Click any occupancy card to view confirmed vehicles and pending competition.</div><p class="hint">Read-only prototype · Physical positions are approximate.</p></aside></div>
 <style>
 #plant-ui{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,35%);gap:12px;font:13px system-ui;color:#1c234a}
-#plant-ui .map{height:540px;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
-#plant-ui .map img{width:100%;height:100%;object-fit:contain;display:block}
+#plant-ui .map{aspect-ratio:3/2;height:auto;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
+#plant-ui .map img{width:100%;height:100%;object-fit:fill;display:block}
 #plant-ui #markers{position:absolute;inset:0}
 #plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;min-width:66px;max-width:104px;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
 #plant-ui .mark.full{border-color:#b42332;background:#fff0f1;color:#8e1726}
