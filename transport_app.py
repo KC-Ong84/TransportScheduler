@@ -286,7 +286,7 @@ def duration_minutes(label):
 
 
 def capacity_status(rules,bookings,vehicle,start,end,minutes,department):
-    ok,cap,count=feasible(rules,bookings,vehicle,start,end,minutes,department)
+    ok,cap,count=feasible(rules,bookings,vehicle,start,end,minutes,department,True)
     return ok,cap,count
 
 def occupied(rows,start,exclude=None):
@@ -660,10 +660,10 @@ elif page=='Book transport':
     except (RuntimeError,ValueError) as exc:
         st.error(str(exc));st.stop()
     a,b,c=st.columns(3)
-    a.metric('Compatible capacity',capacity)
-    b.metric('Existing bookings of this type',occupied_count)
+    a.metric('Eligible physical capacity',capacity)
+    b.metric('Competing overlapping reservations',occupied_count)
     c.metric('Can accept booking','Yes' if available else 'No')
-    if not available:st.error('No compatible physical allocation is available for this timeslot.')
+    if not available:st.error('No department-permitted physical allocation is available throughout the requested booking period.')
     if start<datetime.now(TZ)+timedelta(hours=24):st.warning('Bookings must be submitted at least 24 hours ahead.')
     oauth_booker=role in ('Production','Purchasing','Logistics')
     if oauth_booker:
@@ -712,7 +712,7 @@ elif page=='Book transport':
                 _,fresh_cols,fresh_items=load_board(bid)
                 fresh=records(fresh_items,fresh_cols)
                 current=booking_objects(fresh)
-                if not feasible(rules,current,mode,start_naive,end_naive,minutes,dept)[0]:
+                if not feasible(rules,current,mode,start_naive,end_naive,minutes,dept,True)[0]:
                     st.error('Capacity has filled. Select another timeslot.')
                 else:
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),
@@ -747,15 +747,15 @@ elif page=='Slot calendar':
     def hour_info(d,h):
         start=datetime.combine(d,time(h))
         end=start+timedelta(hours=1)
-        # Vehicle capacity is shared across all booking durations.
-        ok,cap,count=feasible(rules,bookings,vehicle,start,end,60,calendar_department or '')
+        # Hourly availability is an indicative one-hour snapshot, not a guarantee for a 24-hour booking.
+        ok,cap,count=feasible(rules,bookings,vehicle,start,end,60,calendar_department or '',True)
         eligible=start.replace(tzinfo=TZ)>=cutoff
-        return {'Start':start,'Occupied':count,'Capacity':cap,
+        return {'Start':start,'Competing':count,'Capacity':cap,
                 'Availability':('Not bookable' if not eligible else 'Available' if ok else 'Full')}
     if view=='Day':
         rows=[hour_info(chosen,h) for h in range(9,22)]
         st.dataframe(pd.DataFrame([{'Time':x['Start'].strftime('%H:%M'),
-            'Occupied':x['Occupied'],'Vehicle capacity':x['Capacity'],
+            'Competing reservations':x['Competing'],'Eligible capacity':x['Capacity'],
             'Availability':x['Availability']} for x in rows]),hide_index=True,use_container_width=True)
     elif view=='Week':
         # Hour rows, date columns. Each cell represents the occupancy of that hour.
@@ -925,7 +925,7 @@ elif page=='Pending approvals':
             st.subheader('Location availability')
             if occupancy_rows:
                 st.dataframe(pd.DataFrame(occupancy_rows),hide_index=True,use_container_width=True)
-                st.caption('Peak assigned occupancy shows bookings fixed to each location. Pending unassigned reservations compete across locations and are considered in availability.')
+                st.caption('Peak assigned occupancy is fixed-location usage. Pending unassigned bookings are considered only where their permitted locations compete.')
             else:
                 st.warning('No lane/location combination is configured for this department and vehicle.')
             if st.button('Refresh availability from monday.com',key='scheduler_refresh_availability'):

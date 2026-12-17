@@ -53,17 +53,43 @@ def booking_pools(rules,b):
  if b.lane and b.location:
   return {((r.key,'shared') if r.shared else (r.key,r.vehicle)) for r in rules if r.key==(b.lane,b.location) and r.vehicle==b.vehicle}
  return set(choices(rules,b.vehicle,department=b.department,restrict=bool(b.department)))
-def can_fit(rules,bookings,candidate,restrict=False):
+def relevant_bookings(rules, bookings, candidate_pools, start, end):
+ """Find the connected component of competing physical pools.
+ Unrelated reservations must never veto a booking at another location.
+ """
+ overlapping=[b for b in bookings if b.status.casefold() in ACTIVE and overlap(b.start,b.end,start,end)]
+ connected=set(candidate_pools)
+ selected=[]
+ remaining=list(overlapping)
+ changed=True
+ while changed:
+  changed=False
+  for b in remaining[:]:
+   bp=booking_pools(rules,b)
+   if bp & connected:
+    selected.append(b)
+    connected.update(bp)
+    remaining.remove(b)
+    changed=True
+ return selected
+
+def can_fit(rules,bookings,candidate,restrict=True):
  physical=pools(rules)
- permitted=booking_pools(rules,candidate) if candidate.lane and candidate.location else set(choices(rules,candidate.vehicle,int((candidate.end-candidate.start).total_seconds()/60),candidate.department,restrict))
+ if candidate.lane and candidate.location:
+  permitted=booking_pools(rules,candidate)
+ else:
+  permitted=set(choices(rules,candidate.vehicle,department=candidate.department,
+                        restrict=bool(candidate.department) or restrict))
  if not permitted:return False
- relevant=[b for b in bookings if b.status.casefold() in ACTIVE and overlap(b.start,b.end,candidate.start,candidate.end)]
- boundaries=sorted({candidate.start,candidate.end}|{max(candidate.start,b.start) for b in relevant}|{min(candidate.end,b.end) for b in relevant})
+ relevant=relevant_bookings(rules,bookings,permitted,candidate.start,candidate.end)
+ boundaries=sorted({candidate.start,candidate.end} |
+     {max(candidate.start,b.start) for b in relevant} |
+     {min(candidate.end,b.end) for b in relevant})
  for t in boundaries[:-1]:
   active=[b for b in relevant if b.start<=t<b.end]+[candidate]
-  possibilities=[booking_pools(rules,b) if b.id!='__candidate__' else permitted for b in active]
+  possibilities=[permitted if b is candidate else booking_pools(rules,b) for b in active]
   if any(not p for p in possibilities):return False
-  units=[(k,n) for k,cap in physical.items() for n in range(cap)]
+  units=[(k,n) for k,cap in physical.items() if k in set().union(*possibilities) for n in range(cap)]
   match={}
   def assign(i,seen):
    for u in units:
@@ -73,10 +99,17 @@ def can_fit(rules,bookings,candidate,restrict=False):
    return False
   if not all(assign(i,set()) for i in range(len(active))):return False
  return True
-def feasible(rules,bookings,vehicle,start,end,duration,department='',restrict_department=False):
- cap=sum(choices(rules,vehicle,duration,department,restrict_department).values())
+
+def feasible(rules,bookings,vehicle,start,end,duration,department='',restrict_department=True):
+ restrict=bool(department) or restrict_department
+ eligible=choices(rules,vehicle,duration,department,restrict)
+ cap=sum(eligible.values())
  candidate=Booking('__candidate__',vehicle,start,end,department=department)
- return can_fit(rules,bookings,candidate,restrict_department),cap,sum(b.status.casefold() in ACTIVE and b.vehicle==vehicle and overlap(b.start,b.end,start,end) for b in bookings)
+ ok=can_fit(rules,bookings,candidate,restrict)
+ competing=relevant_bookings(rules,bookings,set(eligible),start,end)
+ count=len(competing)
+ return ok,cap,count
+
 def allowed_locations(rules,bookings,vehicle,start,end,duration,department):
  result=[]
  for r in rules:
