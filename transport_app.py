@@ -560,21 +560,22 @@ def login():
 
 
 def plant_position(key):
+    # Approximate overlay coordinates transcribed from the annotated site plan.
     lane, area = key
-    if area == 'Additive Decant Area 1': return (40, 69)
-    if area == 'Additive Decant Area 2': return (55, 69)
-    if area == 'PM Unloading Area': return (29, 79)
-    if area == 'Container Yard': return (23, 17)
-    if area == 'Warehouse 1': return (74, 16)
-    if area == 'Warehouse 2': return (58, 16)
-    if area == 'Warehouse 3': return (43, 16)
-    if area == 'Container Bay': return (31, 16)
-    if area == 'Base Oil Tank 1': return (56, 86)
-    if area == 'Base Oil Tank 2': return (67, 86)
-    if area == 'Diesel Tank': return (78, 86)
-    if area == 'LSMGO Tank': return (83, 42)
-    if area == 'Base Oil Tank': return (56, 42) if 'Lane 1' in lane else (72, 69)
-    if area == 'FP Tank': return (70, 42) if 'Lane 1' in lane else (83, 69)
+    if area == 'Warehouse 1': return (25, 18)
+    if area == 'Warehouse 2': return (51, 18)
+    if area == 'Warehouse 3': return (76, 18)
+    if area == 'Container Bay': return (79, 12)
+    if area == 'Container Yard': return (34, 82)
+    if area == 'Additive Decant Area 1': return (25, 59)
+    if area == 'Additive Decant Area 2': return (64, 59)
+    if area == 'PM Unloading Area': return (39, 64)
+    if area == 'Base Oil Tank 1': return (43, 45)
+    if area == 'Base Oil Tank 2': return (68, 45)
+    if area == 'Diesel Tank': return (80, 91)
+    if area == 'LSMGO Tank': return (83, 36)
+    if area == 'Base Oil Tank': return (39, 34) if 'Lane 1' in lane else (72, 63)
+    if area == 'FP Tank': return (75, 34) if 'Lane 1' in lane else (64, 77)
     return (50, 50)
 
 # The OAuth callback returns to the root Streamlit URL with code and state.
