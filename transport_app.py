@@ -704,7 +704,7 @@ elif page=='Visual approvals (pilot)':
                     return {'name':x['name'],'vehicle':x['mode'],'number':x['vehicle'],
                             'department':x['department'],'status':x['status'],
                             'period':f"{x['start']:%d %b %H:%M} to {x['end']:%d %b %H:%M}"}
-                conflicts[json.dumps(list(key))]={'assigned':[detail(x) for x in fixed],
+                conflicts[json.dumps(list(key),separators=(',',':'))]={'assigned':[detail(x) for x in fixed],
                                                    'pending':[detail(x) for x in unassigned], 'overlap':[dict(detail(x),lane=x.get('lane',''),area=x.get('bay','')) for x in data if str(x['id'])!=str(r['id']) and is_active(x['status']) and x.get('start') and x.get('end') and x['start']<r['end'] and r['start']<x['end']]} 
             reason=''
         except (ValueError,RuntimeError) as exc:
