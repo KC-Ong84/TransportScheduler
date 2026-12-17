@@ -268,7 +268,10 @@ def records(items,cols):
 
 @st.cache_data(show_spinner=False)
 def capacity_rules():
-    return load_rules(str(Path(__file__).with_name('gap_location_capacity_master.csv')))
+    rules=load_rules(str(Path(__file__).with_name('gap_location_capacity_master.csv')))
+    if not rules:
+        raise RuntimeError('Capacity master is empty. Restore the approved vehicle/lane assignment CSV before booking.')
+    return rules
 
 
 def booking_objects(rows,exclude=None):
@@ -282,6 +285,11 @@ def booking_objects(rows,exclude=None):
         start=r['start'].replace(tzinfo=None)
         end=r['end'].replace(tzinfo=None)
         if end<=start:
+            errors.append(str(r['id']));continue
+        booking_minutes=int((end-start).total_seconds()/60)
+        if not any(rule.vehicle==normalize_vehicle(r['mode']) and
+                   rule.stakeholder==r['department'] and booking_minutes in rule.durations
+                   for rule in capacity_rules()):
             errors.append(str(r['id']));continue
         result.append(Booking(str(r['id']),normalize_vehicle(r['mode']),start,end,r['status'],
                               r.get('lane',''),r.get('bay',''),r.get('department','')))
@@ -663,10 +671,14 @@ elif page=='Book transport':
     except (RuntimeError,ValueError) as exc:
         st.error(str(exc));st.stop()
     a,b,c=st.columns(3)
-    a.metric('Compatible capacity',capacity)
+    a.metric('Vehicle capacity',capacity)
     b.metric('Existing bookings of this type',occupied_count)
     c.metric('Can accept booking','Yes' if available else 'No')
-    if not available:st.error('No compatible physical allocation is available for this timeslot.')
+    # Booking must also have a stakeholder-permitted location; aggregate
+    # capacity alone must not accept an unassignable reservation.
+    assignable=bool(allowed_locations(rules,current,mode,start_naive,end_naive,minutes,dept))
+    available=available and assignable
+    if not available:st.error('No available booking slot for this selection.')
     if start<datetime.now(TZ)+timedelta(hours=24):st.warning('Bookings must be submitted at least 24 hours ahead.')
     oauth_booker=role in ('Production','Purchasing')
     if oauth_booker:
@@ -715,7 +727,7 @@ elif page=='Book transport':
                 _,fresh_cols,fresh_items=load_board(bid)
                 fresh=records(fresh_items,fresh_cols)
                 current=booking_objects(fresh)
-                if not feasible(rules,current,mode,start_naive,end_naive,minutes,dept)[0]:
+                if not feasible(rules,current,mode,start_naive,end_naive,minutes,dept)[0] or not allowed_locations(rules,current,mode,start_naive,end_naive,minutes,dept):
                     st.error('Capacity has filled. Select another timeslot.')
                 else:
                     fields={'status':'Submitted','department':dept,'mode':mode,'vehicle':vehicle.strip(),

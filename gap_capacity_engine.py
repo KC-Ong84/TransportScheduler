@@ -48,11 +48,11 @@ def pools(rules):
  return result
 def choices(rules,vehicle,duration=None,department=None,restrict=False):
  physical=pools(rules)
- return {k:physical[k] for r in rules if r.vehicle==vehicle and (duration is None or duration in r.durations) and (not restrict or r.stakeholder==department) for k in [((r.key,'shared') if r.shared else (r.key,r.vehicle))]}
+ return {k:physical[k] for r in rules if r.vehicle==vehicle and (not restrict or r.stakeholder==department) for k in [((r.key,'shared') if r.shared else (r.key,r.vehicle))]}
 def booking_pools(rules,b):
  if b.lane and b.location:
   return {((r.key,'shared') if r.shared else (r.key,r.vehicle)) for r in rules if r.key==(b.lane,b.location) and r.vehicle==b.vehicle}
- return set(choices(rules,b.vehicle))
+ return set(choices(rules,b.vehicle,department=b.department,restrict=bool(b.department)))
 def can_fit(rules,bookings,candidate,restrict=False):
  physical=pools(rules)
  permitted=booking_pools(rules,candidate) if candidate.lane and candidate.location else set(choices(rules,candidate.vehicle,int((candidate.end-candidate.start).total_seconds()/60),candidate.department,restrict))
@@ -80,7 +80,7 @@ def feasible(rules,bookings,vehicle,start,end,duration,department='',restrict_de
 def allowed_locations(rules,bookings,vehicle,start,end,duration,department):
  result=[]
  for r in rules:
-  if r.vehicle!=vehicle or duration not in r.durations or r.stakeholder!=department:continue
+  if r.vehicle!=vehicle or r.stakeholder!=department:continue
   b=Booking('__candidate__',vehicle,start,end,department=department,lane=r.lane,location=r.location)
   if can_fit(rules,bookings,b) and r.key not in result:result.append(r.key)
  return result
