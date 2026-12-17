@@ -32,6 +32,7 @@ FIELDS = {'status':'Booking Status','department':'Department','requestor':'Reque
 ROLE_PAGES = {
  'Production':['Book transport','My bookings','Slot calendar'],
  'Purchasing':['Book transport','My bookings','Slot calendar'],
+ 'Logistics':['Book transport','My bookings','Slot calendar'],
  'Scheduler':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals"],
  'Gate':["Today's arrivals"],
  'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
@@ -147,6 +148,8 @@ def requestor_users_for(role,department,users):
     teams=load_monday_teams()
     if department=='Purchasing':
         selected=[t for t in teams if t['name'].strip().casefold()=='gap procurement team']
+    elif department=='Logistics':
+        selected=[t for t in teams if t['name'].strip().casefold()=='gap logistics team']
     elif department=='Production':
         selected=[t for t in teams if t['name'].strip().casefold().startswith('gap production team -')]
     else:
@@ -439,11 +442,10 @@ def oauth_team_role(user_id):
                  if str(user_id) in {str(u['id']) for u in (t.get('users') or [])}}
     production=any(t.startswith('gap production team -') for t in memberships)
     purchasing='gap procurement team' in memberships
-    if production and purchasing:
-        return None  # Ambiguous roles must be resolved by administrator.
-    if production:return 'Production'
-    if purchasing:return 'Purchasing'
-    return None
+    logistics='gap logistics team' in memberships
+    roles=[name for name,member in [('Production',production),('Purchasing',purchasing),('Logistics',logistics)] if member]
+    # Preserve fail-closed handling of overlapping team memberships.
+    return roles[0] if len(roles)==1 else None
 
 
 def oauth_diagnostic(stage, exc):
@@ -497,7 +499,7 @@ def finish_monday_oauth():
         stage='TEAM_MEMBERSHIP'
         role=oauth_team_role(identity['id'])
         if not role:
-            return 'Your monday.com account is not assigned to exactly one authorized Production or Procurement team.'
+            return 'Your monday.com account is not assigned to exactly one authorized Production, Procurement or Logistics team.'
         st.session_state['role']=role
         st.session_state['oauth_user_id']=str(identity['id'])
         st.session_state['oauth_user_name']=identity.get('name','')
@@ -530,8 +532,8 @@ def login():
     brand_header()
     st.title('GAP Transport Scheduler App')
     st.subheader('Sign in')
-    st.markdown('**Production / Purchasing**')
-    st.caption('Use your own monday.com account. Access is determined from your GAP Production or Procurement team membership.')
+    st.markdown('**Production / Purchasing / Logistics**')
+    st.caption('Use your own monday.com account. Access is determined from your GAP Production, Procurement or Logistics team membership.')
     try:
         url=begin_monday_oauth() if st.button('Prepare monday.com sign-in') else None
         if url:
@@ -565,7 +567,7 @@ if auth_error:
 
 if 'role' not in st.session_state:login()
 role=st.session_state['role']
-if role in ('Production','Purchasing') and not st.session_state.get('oauth_authenticated'):
+if role in ('Production','Purchasing','Logistics') and not st.session_state.get('oauth_authenticated'):
     logout()
     login()
 allowed=ROLE_PAGES[role]
@@ -634,8 +636,8 @@ if page=='Dashboard':
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
     rules=capacity_rules()
-    dept=st.selectbox('Booking department',['Production','Purchasing'],key='booking_department') if role in ('Scheduler','Admin') else role
-    if role in ('Production','Purchasing'):st.caption('Booking department: '+dept)
+    dept=st.selectbox('Booking department',['Production','Purchasing','Logistics'],key='booking_department') if role in ('Scheduler','Admin') else role
+    if role in ('Production','Purchasing','Logistics'):st.caption('Booking department: '+dept)
     allowed=vehicle_options(rules,dept)
     if not allowed:st.error('No vehicle types configured for this department.');st.stop()
     mode=st.selectbox('Vehicle type',allowed,key='booking_vehicle_type')
@@ -663,7 +665,7 @@ elif page=='Book transport':
     c.metric('Can accept booking','Yes' if available else 'No')
     if not available:st.error('No compatible physical allocation is available for this timeslot.')
     if start<datetime.now(TZ)+timedelta(hours=24):st.warning('Bookings must be submitted at least 24 hours ahead.')
-    oauth_booker=role in ('Production','Purchasing')
+    oauth_booker=role in ('Production','Purchasing','Logistics')
     if oauth_booker:
         requestor_id=str(st.session_state.get('oauth_user_id') or '')
         requester=st.session_state.get('oauth_user_name') or ''
@@ -729,7 +731,7 @@ elif page=='Slot calendar':
     rules=capacity_rules()
     try:bookings=booking_objects(data)
     except RuntimeError as exc:st.error(str(exc));st.stop()
-    calendar_department=role if role in ('Production','Purchasing') else None
+    calendar_department=role if role in ('Production','Purchasing','Logistics') else None
     vehicles=vehicle_options(rules,calendar_department) if calendar_department else sorted({r.vehicle for r in rules})
     if not vehicles:st.error('No vehicle types permitted.');st.stop()
     vehicle=st.selectbox('Vehicle type',vehicles,key='calendar_vehicle')
@@ -793,7 +795,7 @@ elif page=='Slot calendar':
 elif page=='My bookings':
     if not cols.get('requestor'):
         st.error('Requestor column is missing from the board.');st.stop()
-    if role in ('Production','Purchasing'):
+    if role in ('Production','Purchasing','Logistics'):
         uid=str(st.session_state.get('oauth_user_id') or '')
         if not st.session_state.get('oauth_authenticated') or not uid:
             st.error('Sign in with monday.com to view your bookings.');st.stop()
