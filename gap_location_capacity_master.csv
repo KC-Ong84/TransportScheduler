@@ -31,8 +31,8 @@ Lane 3 (Tank Farm),Scheduler,Base Oil Tank,Flexibag,1,1 Hour / 24 Hour,Yes
 Lane 3 (Tank Farm),Scheduler,FP Tank,ISO Tank,1,1 Hour / 24 Hour,Yes
 Lane 3 (Tank Farm),Scheduler,FP Tank,Road Tanker,1,1 Hour / 24 Hour,Yes
 Lane 3 (Tank Farm),Scheduler,FP Tank,Flexibag,1,1 Hour / 24 Hour,Yes
-Lane 3 (Container Yard),Logistics,Container Yard,20 FT Container,2,24 Hours,Yes
-Lane 3 (Container Yard),Logistics,Container Yard,40 FT Container,2,24 Hours,Yes
+Lane 3 (Container Yard),Logistics,Container Yard,20FT Container,2,24 Hours,Yes
+Lane 3 (Container Yard),Logistics,Container Yard,40FT Container,2,24 Hours,Yes
 Lane 4 (Tank Farm),Scheduler,Diesel Tank,ISO Tank,1,1 Hour,Yes
 Lane 4 (Tank Farm),Scheduler,Diesel Tank,Road Tanker,1,1 Hour,Yes
 Lane 4 (Tank Farm),Scheduler,Diesel Tank,Flexibag,1,1 Hour,Yes
