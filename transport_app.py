@@ -728,64 +728,133 @@ elif page=='Slot calendar':
     try:bookings=booking_objects(data)
     except RuntimeError as exc:st.error(str(exc));st.stop()
     calendar_department=role if role in ('Production','Purchasing') else None
-    calendar_vehicles=vehicle_options(rules,calendar_department) if calendar_department else sorted({r.vehicle for r in rules})
-    if not calendar_vehicles:st.error('No vehicle types permitted.');st.stop()
-    vehicle=st.selectbox('Vehicle type',calendar_vehicles,key='calendar_vehicle')
-    duration_set=([d for d in allowed_durations(rules,vehicle,calendar_department) if d in (60,180,1440)] if calendar_department
-                  else sorted({d for r in rules if r.vehicle==vehicle for d in r.durations if d in (60,180,1440)}))
-    if not duration_set:st.error('No permitted durations.');st.stop()
-    labels={60:'1 Hour',180:'3 Hours',1440:'24 Hours'}
-    minutes=st.selectbox('Duration',duration_set,format_func=lambda d:labels[d],key='calendar_duration')
+    vehicles=vehicle_options(rules,calendar_department) if calendar_department else sorted({r.vehicle for r in rules})
+    if not vehicles:st.error('No vehicle types permitted.');st.stop()
+    vehicle=st.selectbox('Vehicle type',vehicles,key='calendar_vehicle')
     view=st.radio('View',['Day','Week','Month'],horizontal=True)
     chosen=st.date_input('Reference date',now.date(),key='calendar_date')
-    detail_allowed=role in ('Scheduler','Admin')
     if view=='Day':days=[chosen]
     elif view=='Week':days=[chosen-timedelta(days=chosen.weekday())+timedelta(days=i) for i in range(7)]
     else:
         first=chosen.replace(day=1)
         next_month=(first.replace(day=28)+timedelta(days=4)).replace(day=1)
         days=[first+timedelta(days=i) for i in range((next_month-first).days)]
-    rows=[]
-    for d in days:
-        for label,start,end in start_options(d,minutes):
-            ok,cap,count=feasible(rules,bookings,vehicle,start,end,minutes)
-            rows.append({'Date':d,'Start Time':label,'Duration':labels[minutes],
-                         'End':end.strftime('%d %b %Y %H:%M'),'Occupied (same vehicle)':count,
-                         'Compatible capacity':cap,'Availability':'Available' if ok else 'Full'})
-    st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True,height=580)
-    if detail_allowed:
+    cutoff=datetime.now(TZ)+timedelta(hours=24)
+    def hour_info(d,h):
+        start=datetime.combine(d,time(h))
+        end=start+timedelta(hours=1)
+        # Vehicle capacity is shared across all booking durations.
+        ok,cap,count=feasible(rules,bookings,vehicle,start,end,60,calendar_department or '')
+        eligible=start.replace(tzinfo=TZ)>=cutoff
+        return {'Start':start,'Occupied':count,'Capacity':cap,
+                'Availability':('Not bookable' if not eligible else 'Available' if ok else 'Full')}
+    if view=='Day':
+        rows=[hour_info(chosen,h) for h in range(9,22)]
+        st.dataframe(pd.DataFrame([{'Time':x['Start'].strftime('%H:%M'),
+            'Occupied':x['Occupied'],'Vehicle capacity':x['Capacity'],
+            'Availability':x['Availability']} for x in rows]),hide_index=True,use_container_width=True)
+    elif view=='Week':
+        # Hour rows, date columns. Each cell represents the occupancy of that hour.
+        grid=[]
+        for h in range(9,22):
+            line={'Hour':f'{h:02d}:00'}
+            for d in days:
+                x=hour_info(d,h)
+                line[d.strftime('%a %d %b')]=f"{x['Occupied']}/{x['Capacity']}" if x['Availability']!='Not bookable' else 'Not bookable'
+            grid.append(line)
+        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
+    else:
+        # Compact month summary, without a duration filter.
+        month=[]
+        for d in days:
+            hours=[hour_info(d,h) for h in range(9,22)]
+            future=[x for x in hours if x['Availability']!='Not bookable']
+            month.append({'Date':d,'Bookable hours':len(future),
+                          'Available hours':sum(x['Availability']=='Available' for x in future),
+                          'Full hours':sum(x['Availability']=='Full' for x in future)})
+        st.dataframe(pd.DataFrame(month),hide_index=True,use_container_width=True)
+    if role in ('Scheduler','Admin'):
         st.subheader('Booking details')
-        show_table([r for r in data if r['start'] and r.get('end') and normalize_vehicle(r['mode'])==vehicle and any(r['start'].date()<=d and r['end']>datetime.combine(d,time.min,TZ) for d in days)])
+        show_table([r for r in data if r['start'] and r.get('end') and
+                    normalize_vehicle(r['mode'])==vehicle and
+                    any(r['start'].date()<=d and r['end']>datetime.combine(d,time.min,TZ) for d in days)])
+
 elif page=='My bookings':
     if not cols.get('requestor'):
-        st.error('Requestor column is missing from the board.')
-    elif role in ('Production','Purchasing'):
+        st.error('Requestor column is missing from the board.');st.stop()
+    if role in ('Production','Purchasing'):
         uid=str(st.session_state.get('oauth_user_id') or '')
         if not st.session_state.get('oauth_authenticated') or not uid:
-            st.error('Sign in with monday.com to view your bookings.')
-            st.stop()
-        st.caption('Showing bookings assigned to your verified monday.com account.')
-        if cols['requestor']['type']=='people':
-            show_my_bookings([r for r in data if uid in r['requestor_ids']])
-        else:
-            st.error('My Bookings requires the monday.com Requestor column to be a People column for reliable identity matching.')
+            st.error('Sign in with monday.com to view your bookings.');st.stop()
+        if cols['requestor']['type']!='people':
+            st.error('Requestor must be a monday.com People column.');st.stop()
+        mine=[r for r in data if uid in r['requestor_ids']]
     else:
-        st.caption('Select a requestor to view assigned bookings.')
         try:
             users=load_monday_users()
             lookup={str(u['id']):u for u in users}
-            if not lookup:
-                st.info('No eligible requestors returned.')
-            else:
-                uid=st.selectbox('Requestor',list(lookup),
-                    format_func=lambda x:f"{lookup[x]['name']} ({lookup[x].get('email') or 'no email'})")
-                if cols['requestor']['type']=='people':
-                    show_my_bookings([r for r in data if uid in r['requestor_ids']])
-                else:
-                    name=lookup[uid]['name'].strip().casefold()
-                    show_my_bookings([r for r in data if r['requestor'].strip().casefold()==name])
-        except RuntimeError as exc:
-            st.error(f'Unable to retrieve monday.com requestors: {exc}')
+            if not lookup:st.info('No requestors found.');st.stop()
+            uid=st.selectbox('Requestor',list(lookup),format_func=lambda x:lookup[x]['name'])
+            mine=[r for r in data if uid in r['requestor_ids']] if cols['requestor']['type']=='people' else [r for r in data if r['requestor'].strip().casefold()==lookup[uid]['name'].strip().casefold()]
+        except RuntimeError as exc:st.error(str(exc));st.stop()
+    show_my_bookings(mine)
+    if mine:
+        st.subheader('Booking details and actions')
+        selected_id=st.selectbox('Select my booking',[r['id'] for r in mine],
+            format_func=lambda i:next(f"{r['name']} | {r['status']} | {r['start']:%d %b %Y %H:%M}" if r['start'] else r['name'] for r in mine if r['id']==i))
+        selected=next(r for r in mine if r['id']==selected_id)
+        details={'Booking':selected['name'],'Department':selected['department'],'Requestor':selected['requestor'],
+                 'Vehicle type':selected['mode'],'Vehicle number':selected['vehicle'],
+                 'Transporter company':selected['transporter'],'PO / container number':selected['po'],
+                 'Cargo / purpose':selected['cargo'],'Start':str(selected['start'] or ''),
+                 'End':str(selected.get('end') or ''),'Duration':selected['duration'],
+                 'Status':selected['status'],'Assigned lane':selected['lane'],
+                 'Assigned bay / area':selected['bay'],'Delivery status':selected['delivery'],
+                 'Requestor email':selected['email'],'Rejection reason':selected.get('remark','')}
+        st.dataframe(pd.DataFrame([{'Field':k,'Value':v} for k,v in details.items()]),hide_index=True,use_container_width=True)
+        # Changes to the time slot, date, vehicle type, department and requestor are prohibited.
+        editable=selected['status'] in ('Submitted','Confirmed') and selected['start'] and selected['start']>=datetime.now(TZ)+timedelta(hours=24)
+        if not editable:
+            st.info('Editing and cancellation are available only for Submitted or Confirmed bookings at least 24 hours before their start.')
+        else:
+            with st.expander('Edit non-scheduling details'):
+                with st.form('edit_booking_'+str(selected_id)):
+                    edit_name=st.text_input('Booking description',value=selected['name'])
+                    edit_vehicle=st.text_input('Vehicle number',value=selected['vehicle'])
+                    edit_transporter=st.text_input('Transporter company',value=selected['transporter'])
+                    edit_po=st.text_input('PO / container number',value=selected['po'])
+                    edit_cargo=st.text_area('Cargo / purpose',value=selected['cargo'])
+                    save=st.form_submit_button('Save changes')
+                if save:
+                    if not all(x.strip() for x in (edit_name,edit_vehicle,edit_transporter,edit_po,edit_cargo)):
+                        st.error('Complete all required fields.')
+                    else:
+                        try:
+                            _,fresh_cols,fresh_items=load_board(bid)
+                            fresh=next((r for r in records(fresh_items,fresh_cols) if str(r['id'])==str(selected_id)),None)
+                            authorized=role in ('Scheduler','Admin') or (fresh and uid in fresh['requestor_ids'])
+                            if not fresh or not authorized or fresh['status'] not in ('Submitted','Confirmed') or not fresh['start'] or fresh['start']<datetime.now(TZ)+timedelta(hours=24):
+                                st.error('Booking changed or you no longer have permission to edit it.')
+                            else:
+                                update(bid,selected_id,values(fresh_cols,{'vehicle':edit_vehicle.strip(),'transporter':edit_transporter.strip(),'po':edit_po.strip(),'cargo':edit_cargo.strip()}))
+                                if edit_name.strip()!=fresh['name']:
+                                    graphql('mutation($id:ID!,$name:String!){change_item_name(item_id:$id,name:$name){id}}',{'id':str(selected_id),'name':edit_name.strip()})
+                                cached_board.clear();st.success('Booking details updated.');st.rerun()
+                        except RuntimeError as exc:st.error(str(exc))
+            with st.expander('Cancel booking'):
+                st.warning('Cancellation releases the reserved capacity and cannot be undone here.')
+                confirmed=st.checkbox('I confirm cancellation of this booking',key='cancel_confirm_'+str(selected_id))
+                if st.button('Cancel booking',disabled=not confirmed,key='cancel_'+str(selected_id)):
+                    try:
+                        _,fresh_cols,fresh_items=load_board(bid)
+                        fresh=next((r for r in records(fresh_items,fresh_cols) if str(r['id'])==str(selected_id)),None)
+                        authorized=role in ('Scheduler','Admin') or (fresh and uid in fresh['requestor_ids'])
+                        if not fresh or not authorized or fresh['status'] not in ('Submitted','Confirmed') or not fresh['start'] or fresh['start']<datetime.now(TZ)+timedelta(hours=24):
+                            st.error('Booking changed or cancellation is no longer permitted.')
+                        else:
+                            update(bid,selected_id,values(fresh_cols,{'status':'Cancelled'}))
+                            cached_board.clear();st.success('Booking cancelled.');st.rerun()
+                    except RuntimeError as exc:st.error(str(exc))
 
 elif page=='Pending approvals':
     pending=sorted([r for r in data if r['status']=='Submitted'],key=lambda r:r['start'] or now)
