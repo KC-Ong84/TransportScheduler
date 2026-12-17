@@ -674,10 +674,15 @@ elif page=='Plant layout mockup':
     }
     def position(key):
         lane,area=key
-        if area=='Additive Decant Area':return (38,52) if 'Blending' in lane else (38,35)
-        if area=='Base Oil Tank':return (14,49) if 'Lane 1' in lane and 'Tank Farm' in lane else (61,35)
-        if area=='FP Tank':return (14,59) if 'Lane 1' in lane else (61,68)
-        return placements.get(area,(49,85))
+        if area=='Additive Decant Area':return (43,40) if 'Blending' in lane else (55,40)
+        if area=='Base Oil Tank':return (41,16) if 'Lane 1' in lane else (60,62)
+        if area=='FP Tank':return (37,16) if 'Lane 1' in lane else (29,62)
+        points={'Container Yard':(77,18),'Warehouse 1':(72,84),
+                'Warehouse 2':(54,84),'Warehouse 3':(36,84),
+                'Container Bay':(24,84),'PM Unloading Area':(53,16),
+                'Base Oil Tank 1':(31,27),'Base Oil Tank 2':(31,40),
+                'Diesel Tank':(21,16),'LSMGO Tank':(21,40)}
+        return points.get(area,(15,50))
     def relevant(r,key):
         return (r.get('lane'),r.get('bay'))==key
     def competes(r,key):
@@ -705,8 +710,8 @@ elif page=='Plant layout mockup':
     markup="""<div id="plant-ui"><div class="map"><img alt="GAP plant layout" src="data:image/png;base64,__IMAGE__"><div id="markers"></div></div><aside><h3 id="title">Select a location</h3><div id="detail" aria-live="polite">Click any occupancy card to view confirmed vehicles and pending competition.</div><p class="hint">Read-only prototype · Physical positions are approximate.</p></aside></div>
 <style>
 #plant-ui{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,35%);gap:12px;font:13px system-ui;color:#1c234a}
-#plant-ui .map{height:625px;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
-#plant-ui .map img{width:100%;height:100%;object-fit:fill;display:block}
+#plant-ui .map{height:540px;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
+#plant-ui .map img{width:100%;height:100%;object-fit:contain;display:block}
 #plant-ui #markers{position:absolute;inset:0}
 #plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:3px 5px;min-width:70px;max-width:118px;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.25;text-align:center}
 #plant-ui .mark.full{border-color:#b42332;background:#fff0f1;color:#8e1726}
@@ -714,7 +719,7 @@ elif page=='Plant layout mockup':
 #plant-ui .mark:hover,#plant-ui .mark:focus-visible{outline:3px solid #f5821f;z-index:5}
 #plant-ui .mark strong{display:block;font-size:11px}
 #plant-ui .mark .vehicle{display:block;font-weight:600;overflow-wrap:anywhere}
-#plant-ui aside{background:#f6f8fc;border:1px solid #d6dce7;border-radius:12px;padding:12px;overflow:auto;max-height:625px}
+#plant-ui aside{background:#f6f8fc;border:1px solid #d6dce7;border-radius:12px;padding:12px;overflow:auto;max-height:540px}
 #plant-ui aside h3{margin:0 0 12px;font-size:17px}
 #plant-ui .entry{border:1px solid #d4dbe5;background:white;border-radius:8px;padding:8px;margin:7px 0}
 #plant-ui .hint{font-size:11px;color:#606c82}
@@ -732,7 +737,7 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
  if(data.length)show(data[0]);})();
 </script>"""
     markup=markup.replace('__IMAGE__',image_data).replace('__DATA__',payload)
-    components.html(markup,height=660,scrolling=False)
+    components.html(markup,height=575,scrolling=False)
     st.caption('Map cards reflect the selected hour. Confirmed bookings occupy capacity; submitted bookings are shown separately as potential competition.')
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
