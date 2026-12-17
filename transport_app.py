@@ -634,54 +634,106 @@ if page=='Dashboard':
             st.bar_chart(dated.groupby('Day').size())
 
 elif page=='Plant layout mockup':
-    # Admin-only, read-only prototype using the user-supplied annotated plant layout.
-    if role!='Admin':
-        st.error('Admin access required.');st.stop()
-    st.info('Prototype only. No drag-and-drop or approval actions are enabled here. Plant zones must be verified before operational use.')
+    if role!='Admin':st.error('Admin access required.');st.stop()
+    import streamlit.components.v1 as components
+    from gap_capacity_engine import pools
     rules=capacity_rules()
+    day_col,hour_col=st.columns([1,2])
+    with day_col:day=st.date_input('Date',datetime.now(TZ).date(),key='plant_map_day')
+    with hour_col:hour=st.select_slider('Hour',options=[f'{h:02d}:00' for h in range(9,22)],value='09:00',key='plant_map_hour')
+    begin=datetime.combine(day,time(int(hour[:2])),tzinfo=TZ)
+    finish=begin+timedelta(hours=1)
+    capacity=pools(rules)
     all_keys=sorted({r.key for r in rules})
-    a,b=st.columns([3,2])
-    with a:
-        map_file=Path(__file__).with_name('LayoutPlant.png')
-        if map_file.exists():st.image(str(map_file),caption='Reference plant layout supplied for the prototype',use_container_width=True)
-        else:st.warning('Add LayoutPlant.png alongside transport_app.py to display the plant map.')
-    with b:
-        day=st.date_input('Date',datetime.now(TZ).date(),key='plant_mock_day')
-        hour=st.select_slider('Hour',options=[f'{h:02d}:00' for h in range(9,22)],value='09:00',key='plant_mock_hour')
-        lane=st.selectbox('Assigned Lane',sorted({k[0] for k in all_keys}),key='plant_mock_lane')
-        area=st.selectbox('Assigned Bay / Area',sorted({k[1] for k in all_keys if k[0]==lane}),key='plant_mock_area')
-        key=(lane,area)
-        from gap_capacity_engine import booking_pools,pools
-        physical=pools(rules)
-        capacity=sum(v for k,v in physical.items() if k[0]==key)
-        start=datetime.combine(day,time(int(hour[:2])),tzinfo=TZ)
-        end=start+timedelta(hours=1)
+    # Relative positions on the supplied refined portrait image. The zone cards are
+    # approximate click targets; validate exact boundaries before drag-and-drop.
+    zones=[
+      ('Lane 4','Container Yard',15,19),('Lane 3 (Big Warehouse)','PM Unloading Area',14,40),
+      ('Lane 1 (Tank Farm)','Base Oil Tank',14,49),('Lane 1 (Tank Farm)','FP Tank',14,59),
+      ('Lane 3 (Big Warehouse)','PM Unloading Area',14,40),
+      ('Lane 3 (Small Warehouse)','Additive Decant Area',38,35),
+      ('Lane 3 (Blending Tank)','Additive Decant Area',38,52),
+      ('Lane 2 (Tank Farm)','Base Oil Tank 1',19,69),
+      ('Lane 2 (Tank Farm)','Base Oil Tank 2',41,69),
+      ('Lane 4 (Tank Farm)','Diesel Tank',19,79),('Jetty','LSMGO Tank',40,79),
+      ('Lane 1 (Tank Farm)','Base Oil Tank',61,35),('Lane 1 (Tank Farm)','FP Tank',61,68),
+      ('Lane 1 (Warehouse)','Warehouse 1',84,30),('Lane 1 (Warehouse)','Warehouse 2',84,47),
+      ('Lane 1 (Warehouse)','Warehouse 3',84,63),('Lane 1 (Warehouse)','Container Bay',84,77),
+      ('Lane 3 (Container Yard)','Container Yard',16,19),
+      ('Lane 3 (Big Warehouse)','Additive Decant Area',38,35),
+      ('Lane 3 (Blending Tank)','Additive Decant Area',38,52),
+      ('Jetty','LSMGO Tank',40,79),
+    ]
+    # Use master keys, not a guessed map label, as the physical identity.
+    # Multiple zone keys may share one visual marker until exact coordinates are verified.
+    placements={
+      'Container Yard':(15,19),'Warehouse 1':(84,30),'Warehouse 2':(84,47),
+      'Warehouse 3':(84,63),'Container Bay':(84,77),'PM Unloading Area':(14,40),
+      'Additive Decant Area':(38,47),'Base Oil Tank 1':(19,69),
+      'Base Oil Tank 2':(41,69),'Diesel Tank':(19,79),'LSMGO Tank':(40,79),
+    }
+    def position(key):
+        lane,area=key
+        if area=='Additive Decant Area':return (38,52) if 'Blending' in lane else (38,35)
+        if area=='Base Oil Tank':return (14,49) if 'Lane 1' in lane and 'Tank Farm' in lane else (61,35)
+        if area=='FP Tank':return (14,59) if 'Lane 1' in lane else (61,68)
+        return placements.get(area,(49,85))
+    def relevant(r,key):
+        return (r.get('lane'),r.get('bay'))==key
+    def competes(r,key):
+        return relevant(r,key) if r.get('lane') and r.get('bay') else any(
+            rule.key==key and rule.stakeholder==r['department'] and
+            rule.vehicle==normalize_vehicle(r['mode']) for rule in rules)
+    cards=[]
+    for key in all_keys:
         fixed=[r for r in data if r['status'].strip().casefold() in ('confirmed','approved')
-               and (r.get('lane'),r.get('bay'))==key and r.get('start') and r.get('end')
-               and r['start']<end and start<r['end']]
-        pending=[r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')
-                 and r['start']<end and start<r['end'] and
-                 ( (r.get('lane') and r.get('bay') and (r['lane'],r['bay'])==key) or
-                   (not (r.get('lane') and r.get('bay')) and any(
-                    rule.key==key and rule.stakeholder==r['department'] and
-                    rule.vehicle==normalize_vehicle(r['mode']) for rule in rules)))]
-        st.metric('Confirmed occupancy',f'{len(fixed)} / {capacity}')
-        st.metric('Potential pending competition',len(pending))
-        st.caption('Pending bookings are not physically assigned to this location.')
-        st.subheader('Confirmed vehicles')
-        if fixed:
-            st.dataframe(pd.DataFrame([{'Vehicle Type':r['mode'],'Vehicle Number':r['vehicle'],
-                'Booking':r['name'],'Start':str(r['start']),'End':str(r['end'])} for r in fixed]),
-                hide_index=True,use_container_width=True)
-        else:st.success('No confirmed vehicle at this location during this hour.')
-        with st.expander('Pending competing requests'):
-            if pending:st.dataframe(pd.DataFrame([{'Booking':r['name'],'Vehicle Type':r['mode'],
-                'Vehicle Number':r['vehicle'],'Department':r['department'],
-                'Start':str(r['start']),'End':str(r['end'])} for r in pending]),
-                hide_index=True,use_container_width=True)
-            else:st.caption('No competing pending requests for this hour.')
-    st.caption('This mockup uses the approved lane/location rules and current monday.com bookings; map positions are illustrative and not yet clickable.')
-
+               and r.get('start') and r.get('end') and r['start']<finish and begin<r['end'] and relevant(r,key)]
+        pending=[r for r in data if r['status'].strip().casefold()=='submitted'
+                 and r.get('start') and r.get('end') and r['start']<finish and begin<r['end'] and competes(r,key)]
+        cap=sum(v for pool,v in capacity.items() if pool[0]==key)
+        x,y=position(key)
+        cards.append({'lane':key[0],'area':key[1],'x':x,'y':y,'used':len(fixed),'cap':cap,
+                      'pending':len(pending),'fixed':[{'type':r['mode'],'number':r['vehicle'],
+                      'description':r['name'],'department':r['department'],
+                      'start':r['start'].strftime('%d %b %H:%M'),'end':r['end'].strftime('%d %b %H:%M')} for r in fixed],
+                      'competing':[{'type':r['mode'],'number':r['vehicle'],
+                      'description':r['name'],'department':r['department']} for r in pending]})
+    map_path=Path(__file__).with_name('LayoutPlant.png')
+    if not map_path.exists():st.error('LayoutPlant.png is missing from the app folder.');st.stop()
+    image_data=base64.b64encode(map_path.read_bytes()).decode('ascii')
+    payload=json.dumps(cards).replace('</','<\\/')
+    markup="""<div id="plant-ui"><div class="map"><img alt="GAP plant layout" src="data:image/png;base64,__IMAGE__"><div id="markers"></div></div><aside><h3 id="title">Select a location</h3><div id="detail" aria-live="polite">Click any occupancy card to view confirmed vehicles and pending competition.</div><p class="hint">Read-only prototype · Physical positions are approximate.</p></aside></div>
+<style>
+#plant-ui{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,35%);gap:12px;font:13px system-ui;color:#1c234a}
+#plant-ui .map{height:625px;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
+#plant-ui .map img{width:100%;height:100%;object-fit:fill;display:block}
+#plant-ui #markers{position:absolute;inset:0}
+#plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:3px 5px;min-width:70px;max-width:118px;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.25;text-align:center}
+#plant-ui .mark.full{border-color:#b42332;background:#fff0f1;color:#8e1726}
+#plant-ui .mark.partial{border-color:#c78c12;background:#fff8dc;color:#704d0b}
+#plant-ui .mark:hover,#plant-ui .mark:focus-visible{outline:3px solid #f5821f;z-index:5}
+#plant-ui .mark strong{display:block;font-size:11px}
+#plant-ui .mark .vehicle{display:block;font-weight:600;overflow-wrap:anywhere}
+#plant-ui aside{background:#f6f8fc;border:1px solid #d6dce7;border-radius:12px;padding:12px;overflow:auto;max-height:625px}
+#plant-ui aside h3{margin:0 0 12px;font-size:17px}
+#plant-ui .entry{border:1px solid #d4dbe5;background:white;border-radius:8px;padding:8px;margin:7px 0}
+#plant-ui .hint{font-size:11px;color:#606c82}
+@media(max-width:640px){#plant-ui{grid-template-columns:1fr}#plant-ui .map{height:440px}#plant-ui aside{max-height:300px}}
+@media(prefers-color-scheme:dark){#plant-ui aside{background:#20283b;color:#f3f6ff}#plant-ui .entry{background:#29344a;color:#f3f6ff}}
+</style>
+<script>
+(()=>{const root=document.getElementById('plant-ui');const data=__DATA__;const markers=root.querySelector('#markers');const detail=root.querySelector('#detail');const title=root.querySelector('#title');
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();detail.append(el('p','Confirmed occupancy: '+c.used+' / '+c.cap));
+ detail.append(el('h4','Confirmed vehicles'));if(!c.fixed.length)detail.append(el('p','No confirmed vehicles for this hour.'));
+ c.fixed.forEach(b=>{const box=el('div',undefined,'entry');box.append(el('strong',b.type+' · '+b.number),el('div',b.description+' · '+b.department),el('div',b.start+' to '+b.end));detail.append(box)});
+ detail.append(el('h4','Pending competing requests: '+c.pending));c.competing.forEach(b=>{const box=el('div',undefined,'entry');box.append(el('strong',b.type+' · '+b.number),el('div',b.description+' · '+b.department));detail.append(box)})}
+ data.forEach(c=>{const b=el('button',undefined,'mark '+(c.cap>0&&c.used>=c.cap?'full':c.used?'partial':''));b.type='button';b.style.left=c.x+'%';b.style.top=c.y+'%';b.title=c.lane+' | '+c.area+' · '+c.used+'/'+c.cap;b.append(el('strong',c.area),el('span',c.used+'/'+c.cap));if(c.fixed.length)b.append(el('span',c.fixed[0].type+' · '+c.fixed[0].number,'vehicle'));if(c.pending)b.append(el('small',c.pending+' pending'));b.addEventListener('click',()=>show(c));markers.append(b)});
+ if(data.length)show(data[0]);})();
+</script>"""
+    markup=markup.replace('__IMAGE__',image_data).replace('__DATA__',payload)
+    components.html(markup,height=660,scrolling=False)
+    st.caption('Map cards reflect the selected hour. Confirmed bookings occupy capacity; submitted bookings are shown separately as potential competition.')
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
     rules=capacity_rules()
