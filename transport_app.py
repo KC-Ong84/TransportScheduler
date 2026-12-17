@@ -584,6 +584,24 @@ def plant_position(key):
     }
     return points.get(key,(50,50))
 
+def location_bookings(rows, key, start, end, rules, exclude_id=None):
+    """Single location/time overlap calculation for map and allocation preview."""
+    key=tuple(str(v or '').strip().casefold() for v in key)
+    assigned=[]; pending=[]
+    for r in rows:
+        if exclude_id is not None and str(r['id'])==str(exclude_id): continue
+        if not is_active(r.get('status','')) or not r.get('start') or not r.get('end'): continue
+        if not (r['start']<end and start<r['end']): continue
+        actual=tuple(str(r.get(v) or '').strip().casefold() for v in ('lane','bay'))
+        if actual==key:
+            assigned.append(r)
+        elif not any(actual) and r.get('status','').strip().casefold()=='submitted':
+            if any(tuple(str(v).strip().casefold() for v in rule.key)==key
+                   and rule.stakeholder==r['department']
+                   and rule.vehicle==normalize_vehicle(r['mode']) for rule in rules):
+                pending.append(r)
+    return assigned,pending
+
 # The OAuth callback returns to the root Streamlit URL with code and state.
 # Handle it before showing any page, and do not echo tokens or codes.
 auth_error=finish_monday_oauth()
@@ -681,18 +699,7 @@ elif page=='Visual approvals (pilot)':
                 r['start'].replace(tzinfo=None),r['end'].replace(tzinfo=None),duration,r['department']))
             conflicts={}
             for key in permitted:
-                fixed=[]; unassigned=[]
-                for other_row in data:
-                    if str(other_row['id'])==str(r['id']) or not is_active(other_row['status']):continue
-                    if not other_row.get('start') or not other_row.get('end'):continue
-                    if not (other_row['start']<r['end'] and r['start']<other_row['end']):continue
-                    assigned=((other_row.get('lane') or '').strip(),(other_row.get('bay') or '').strip())
-                    if assigned==tuple(str(v).strip() for v in key):
-                        fixed.append(other_row)
-                    elif not (other_row.get('lane') and other_row.get('bay')) and any(
-                        rule.key==key and rule.stakeholder==other_row['department']
-                        and rule.vehicle==normalize_vehicle(other_row['mode']) for rule in rules):
-                        unassigned.append(other_row)
+                fixed,unassigned=location_bookings(data,key,r['start'],r['end'],rules,exclude_id=r['id'])
                 def detail(x):
                     return {'name':x['name'],'vehicle':x['mode'],'number':x['vehicle'],
                             'department':x['department'],'status':x['status'],
@@ -758,7 +765,7 @@ function propose(l){if(!current){preview.textContent='Select a pending booking f
    }
 }
 requests.forEach(r=>{const b=node('button',undefined,'booking');b.type='button';b.draggable=true;b.dataset.id=r.id;b.append(node('strong',r.name),node('span',r.vehicle+' · '+r.number),node('small',r.department+' | '+r.start));b.addEventListener('click',()=>setCurrent(r));b.addEventListener('dragstart',e=>{setCurrent(r);e.dataTransfer.setData('text/plain',r.id);e.dataTransfer.effectAllowed='move'});queue.append(b)});
-renderBatch();locations.forEach(l=>{const b=node('button',l.area==='FP Tank' ? 'Lane '+l.lane.match(/Lane (\d+)/)[1]+' FP Tank' : l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
+renderBatch();locations.forEach(l=>{const b=node('button',l.area==='FP Tank' ? 'Lane '+l.lane.match(/Lane ([0-9]+)/)[1]+' FP Tank' : l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
 if(requests.length)setCurrent(requests[0]);else preview.textContent='No Submitted bookings available for this preview.';})();
 </script>"""
     markup=markup.replace('__IMAGE__',picture).replace('__REQUESTS__',requests_json).replace('__LOCATIONS__',locations_json)
@@ -779,18 +786,10 @@ elif page=='Plant layout mockup':
     all_keys=sorted({r.key for r in rules})
     # Positions refer to the clean 3:2 engineering-layout illustration.
     position=plant_position
-    def relevant(r,key):
-        return (r.get('lane'),r.get('bay'))==key
-    def competes(r,key):
-        return relevant(r,key) if r.get('lane') and r.get('bay') else any(
-            rule.key==key and rule.stakeholder==r['department'] and
-            rule.vehicle==normalize_vehicle(r['mode']) for rule in rules)
     cards=[]
     for key in all_keys:
-        fixed=[r for r in data if r['status'].strip().casefold() in ('confirmed','approved')
-               and r.get('start') and r.get('end') and r['start']<finish and begin<r['end'] and relevant(r,key)]
-        pending=[r for r in data if r['status'].strip().casefold()=='submitted'
-                 and r.get('start') and r.get('end') and r['start']<finish and begin<r['end'] and competes(r,key)]
+        assigned,pending=location_bookings(data,key,begin,finish,rules)
+        fixed=[r for r in assigned if r['status'].strip().casefold() in ('confirmed','approved')]
         cap=sum(v for pool,v in capacity.items() if pool[0]==key)
         x,y=position(key)
         cards.append({'lane':key[0],'area':key[1],'x':x,'y':y,'used':len(fixed),'cap':cap,
@@ -809,12 +808,12 @@ elif page=='Plant layout mockup':
 #plant-ui .map{aspect-ratio:3/2;height:auto;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
 #plant-ui .map img{width:100%;height:100%;object-fit:fill;display:block}
 #plant-ui #markers{position:absolute;inset:0}
-.lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;min-width:66px;max-width:104px;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
+.lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;width:112px;max-height:72px;overflow:hidden;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
 #plant-ui .mark.full{border-color:#b42332;background:#fff0f1;color:#8e1726}
 #plant-ui .mark.partial{border-color:#c78c12;background:#fff8dc;color:#704d0b}
 #plant-ui .mark:hover,#plant-ui .mark:focus-visible{outline:3px solid #f5821f;z-index:5}
-#plant-ui .mark strong{display:block;font-size:11px}
-#plant-ui .mark .vehicle{display:block;font-weight:600;overflow-wrap:anywhere}
+#plant-ui .mark strong{display:block;font-size:11px;max-height:28px;overflow:hidden}
+#plant-ui .mark .vehicle{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:112px}
 #plant-ui aside{background:#f6f8fc;border:1px solid #d6dce7;border-radius:12px;padding:12px;overflow:auto;max-height:540px}
 #plant-ui aside h3{margin:0 0 12px;font-size:17px}
 #plant-ui .entry{border:1px solid #d4dbe5;background:white;border-radius:8px;padding:8px;margin:7px 0}
@@ -829,7 +828,7 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
  detail.append(el('h4','Confirmed vehicles'));if(!c.fixed.length)detail.append(el('p','No confirmed vehicles for this hour.'));
  c.fixed.forEach(b=>{const box=el('div',undefined,'entry');box.append(el('strong',b.type+' · '+b.number),el('div',b.description+' · '+b.department),el('div',b.start+' to '+b.end));detail.append(box)});
  detail.append(el('h4','Pending competing requests: '+c.pending));c.competing.forEach(b=>{const box=el('div',undefined,'entry');box.append(el('strong',b.type+' · '+b.number),el('div',b.description+' · '+b.department));detail.append(box)})}
- data.forEach(c=>{const b=el('button',undefined,'mark '+(c.cap>0&&c.used>=c.cap?'full':c.used?'partial':''));b.type='button';b.style.left=c.x+'%';b.style.top=c.y+'%';b.title=c.lane+' | '+c.area+' · '+c.used+'/'+c.cap;b.append(el('strong',c.area),el('span',c.used+'/'+c.cap));if(c.fixed.length)b.append(el('span',c.fixed[0].type+' · '+c.fixed[0].number,'vehicle'));if(c.pending)b.append(el('small',c.pending+' pending'));b.addEventListener('click',()=>show(c));markers.append(b)});
+ data.forEach(c=>{const b=el('button',undefined,'mark '+(c.cap>0&&c.used>=c.cap?'full':c.used?'partial':''));b.type='button';b.style.left=c.x+'%';b.style.top=c.y+'%';b.title=c.lane+' | '+c.area+' · '+c.used+'/'+c.cap;b.append(el('strong',c.area),el('span',c.used+'/'+c.cap));if(c.fixed.length)b.append(el('span',c.fixed[0].type+' · '+c.fixed[0].number+(c.fixed.length>1?' +'+(c.fixed.length-1)+' more':''),'vehicle'));if(c.pending)b.append(el('small',c.pending+' pending'));b.addEventListener('click',()=>show(c));markers.append(b)});
  if(data.length)show(data[0]);})();
 </script>"""
     markup=markup.replace('__IMAGE__',image_data).replace('__DATA__',payload)
