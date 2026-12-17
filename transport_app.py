@@ -882,7 +882,71 @@ elif page=='Pending approvals':
                 selected['start'].replace(tzinfo=None),selected['end'].replace(tzinfo=None),minutes,selected['department'])
         except (RuntimeError,ValueError) as exc:
             st.error(str(exc));locations=[]
-        loc=st.selectbox('Assigned location',locations,format_func=lambda x:f'{x[0]} | {x[1]}') if locations else None
+        # Scheduler allocation context uses the existing board snapshot.
+        # Exclude the selected request itself from competing reservations.
+        if selected.get('start') and selected.get('end') and 'existing' in locals():
+            start_naive=selected['start'].replace(tzinfo=None)
+            end_naive=selected['end'].replace(tzinfo=None)
+            vehicle_type=normalize_vehicle(selected['mode'])
+            stakeholder=selected['department']
+            st.subheader('Selected booking')
+            a,b,c=st.columns(3)
+            a.metric('Vehicle',vehicle_type)
+            b.metric('Department',stakeholder)
+            c.metric('Duration',selected.get('duration') or 'Not set')
+            st.caption(f"{selected['start']:%d %b %Y %H:%M} to {selected['end']:%d %b %Y %H:%M} (Singapore time)")
+            valid_set=set(locations)
+            candidates=list(dict.fromkeys(r.key for r in rules
+                if r.stakeholder==stakeholder and r.vehicle==vehicle_type))
+            occupancy_rows=[]
+            for lane_name,location_name in candidates:
+                location_rules=[r for r in rules if r.key==(lane_name,location_name)]
+                matching=[r for r in location_rules if r.vehicle==vehicle_type and r.stakeholder==stakeholder]
+                # Shared location capacity is physical, not the sum of per-vehicle rows.
+                shared=[r.capacity for r in location_rules if r.shared]
+                cap=max(shared) if shared else sum(r.capacity for r in matching)
+                fixed=[b for b in existing if b.lane==lane_name and b.location==location_name
+                    and b.start<end_naive and b.end>start_naive]
+                boundaries=sorted({start_naive,end_naive} |
+                    {max(start_naive,b.start) for b in fixed} |
+                    {min(end_naive,b.end) for b in fixed})
+                peak=max((sum(b.start<=t<b.end for b in fixed) for t in boundaries[:-1]),default=0)
+                # Pending bookings have not been assigned to a specific location.
+                pending_competitors=[b for b in existing if b.status.casefold()=='submitted'
+                    and not (b.lane and b.location) and b.start<end_naive and b.end>start_naive]
+                available=(lane_name,location_name) in valid_set
+                occupancy_rows.append({
+                    'Assigned Lane':lane_name,'Assigned Bay / Area':location_name,
+                    'Peak assigned / Capacity':f'{peak} / {cap}',
+                    'Pending unassigned (overall)':len(pending_competitors),
+                    'Availability':'Available' if available else 'Unavailable'})
+            st.subheader('Location availability')
+            if occupancy_rows:
+                st.dataframe(pd.DataFrame(occupancy_rows),hide_index=True,use_container_width=True)
+                st.caption('Peak assigned occupancy shows bookings fixed to each location. Pending unassigned reservations compete across locations and are considered in availability.')
+            else:
+                st.warning('No lane/location combination is configured for this department and vehicle.')
+            with st.expander('Existing bookings overlapping this period'):
+                overlapping=[b for b in existing if b.start<end_naive and b.end>start_naive]
+                if overlapping:
+                    overlap_ids={str(b.id) for b in overlapping}
+                    display=[]
+                    for r in data:
+                        if str(r['id']) not in overlap_ids:continue
+                        display.append({'Booking':r['name'],'Vehicle Type':r['mode'],
+                            'Vehicle':r['vehicle'],'Start':str(r['start'] or ''),
+                            'End':str(r.get('end') or ''),'Status':r['status'],
+                            'Assigned Lane':r.get('lane',''),
+                            'Assigned Bay / Area':r.get('bay','')})
+                    st.dataframe(pd.DataFrame(display),hide_index=True,use_container_width=True)
+                else:
+                    st.info('No overlapping active bookings.')
+            if st.button('Refresh availability from monday.com',key='scheduler_refresh_availability'):
+                cached_board.clear()
+                st.rerun()
+        loc=st.selectbox('Assigned location',locations,
+            format_func=lambda x:f'{x[0]} | {x[1]} | Available',
+            key=f'scheduler_assigned_location_{item_id}') if locations else None
         if not locations:st.warning('No compatible, available location. Approval is disabled.')
         remark=st.text_area('Rejection reason')
         a,b=st.columns(2)
