@@ -674,12 +674,12 @@ elif page=='Plant layout mockup':
     }
     def position(key):
         lane,area=key
-        if area=='Additive Decant Area':return (43,40) if 'Blending' in lane else (55,40)
+        if area=='Additive Decant Area':return (43,40) if 'Blending' in lane else (53,16)
         if area=='Base Oil Tank':return (41,16) if 'Lane 1' in lane else (60,62)
         if area=='FP Tank':return (37,16) if 'Lane 1' in lane else (29,62)
         points={'Container Yard':(77,18),'Warehouse 1':(72,84),
                 'Warehouse 2':(54,84),'Warehouse 3':(36,84),
-                'Container Bay':(24,84),'PM Unloading Area':(53,16),
+                'Container Bay':(24,84),'PM Unloading Area':(57,40),
                 'Base Oil Tank 1':(31,27),'Base Oil Tank 2':(31,40),
                 'Diesel Tank':(21,16),'LSMGO Tank':(21,40)}
         return points.get(area,(15,50))
@@ -713,7 +713,7 @@ elif page=='Plant layout mockup':
 #plant-ui .map{height:540px;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
 #plant-ui .map img{width:100%;height:100%;object-fit:contain;display:block}
 #plant-ui #markers{position:absolute;inset:0}
-#plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:3px 5px;min-width:70px;max-width:118px;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.25;text-align:center}
+#plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;min-width:66px;max-width:104px;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
 #plant-ui .mark.full{border-color:#b42332;background:#fff0f1;color:#8e1726}
 #plant-ui .mark.partial{border-color:#c78c12;background:#fff8dc;color:#704d0b}
 #plant-ui .mark:hover,#plant-ui .mark:focus-visible{outline:3px solid #f5821f;z-index:5}
