@@ -35,7 +35,7 @@ ROLE_PAGES = {
  'Logistics':['Book transport','My bookings','Slot calendar'],
  'Scheduler':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals"],
  'Gate':["Today's arrivals"],
- 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard']}
+ 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='GAP Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
@@ -633,6 +633,55 @@ if page=='Dashboard':
             dated['Day']=dated['start'].apply(lambda x:x.date())
             st.bar_chart(dated.groupby('Day').size())
 
+elif page=='Plant layout mockup':
+    # Admin-only, read-only prototype using the user-supplied annotated plant layout.
+    if role!='Admin':
+        st.error('Admin access required.');st.stop()
+    st.info('Prototype only. No drag-and-drop or approval actions are enabled here. Plant zones must be verified before operational use.')
+    rules=capacity_rules()
+    all_keys=sorted({r.key for r in rules})
+    a,b=st.columns([3,2])
+    with a:
+        map_file=Path(__file__).with_name('LayoutPlant.png')
+        if map_file.exists():st.image(str(map_file),caption='Reference plant layout supplied for the prototype',use_container_width=True)
+        else:st.warning('Add LayoutPlant.png alongside transport_app.py to display the plant map.')
+    with b:
+        day=st.date_input('Date',datetime.now(TZ).date(),key='plant_mock_day')
+        hour=st.select_slider('Hour',options=[f'{h:02d}:00' for h in range(9,22)],value='09:00',key='plant_mock_hour')
+        lane=st.selectbox('Assigned Lane',sorted({k[0] for k in all_keys}),key='plant_mock_lane')
+        area=st.selectbox('Assigned Bay / Area',sorted({k[1] for k in all_keys if k[0]==lane}),key='plant_mock_area')
+        key=(lane,area)
+        from gap_capacity_engine import booking_pools,pools
+        physical=pools(rules)
+        capacity=sum(v for k,v in physical.items() if k[0]==key)
+        start=datetime.combine(day,time(int(hour[:2])),tzinfo=TZ)
+        end=start+timedelta(hours=1)
+        fixed=[r for r in data if r['status'].strip().casefold() in ('confirmed','approved')
+               and (r.get('lane'),r.get('bay'))==key and r.get('start') and r.get('end')
+               and r['start']<end and start<r['end']]
+        pending=[r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')
+                 and r['start']<end and start<r['end'] and
+                 ( (r.get('lane') and r.get('bay') and (r['lane'],r['bay'])==key) or
+                   (not (r.get('lane') and r.get('bay')) and any(
+                    rule.key==key and rule.stakeholder==r['department'] and
+                    rule.vehicle==normalize_vehicle(r['mode']) for rule in rules)))]
+        st.metric('Confirmed occupancy',f'{len(fixed)} / {capacity}')
+        st.metric('Potential pending competition',len(pending))
+        st.caption('Pending bookings are not physically assigned to this location.')
+        st.subheader('Confirmed vehicles')
+        if fixed:
+            st.dataframe(pd.DataFrame([{'Vehicle Type':r['mode'],'Vehicle Number':r['vehicle'],
+                'Booking':r['name'],'Start':str(r['start']),'End':str(r['end'])} for r in fixed]),
+                hide_index=True,use_container_width=True)
+        else:st.success('No confirmed vehicle at this location during this hour.')
+        with st.expander('Pending competing requests'):
+            if pending:st.dataframe(pd.DataFrame([{'Booking':r['name'],'Vehicle Type':r['mode'],
+                'Vehicle Number':r['vehicle'],'Department':r['department'],
+                'Start':str(r['start']),'End':str(r['end'])} for r in pending]),
+                hide_index=True,use_container_width=True)
+            else:st.caption('No competing pending requests for this hour.')
+    st.caption('This mockup uses the approved lane/location rules and current monday.com bookings; map positions are illustrative and not yet clickable.')
+
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
     rules=capacity_rules()
@@ -727,6 +776,71 @@ elif page=='Book transport':
                     st.success(f'Booking submitted: {result["id"]}')
                     if result.get('url'):st.link_button('Open booking in monday.com',result['url'])
             except (RuntimeError,ValueError) as exc:st.error(str(exc))
+elif page=='Slot calendar' and role in ('Scheduler','Admin'):
+    from gap_capacity_engine import pools
+    rules=capacity_rules()
+    keys=sorted({r.key for r in rules})
+    lane=st.selectbox('Assigned Lane',sorted({k[0] for k in keys}),key='sched_lane')
+    area=st.selectbox('Assigned Bay / Area',sorted({k[1] for k in keys if k[0]==lane}),key='sched_area')
+    key=(lane,area)
+    capacity=sum(v for k,v in pools(rules).items() if k[0]==key)
+    view=st.radio('View',['Day','Week','Month'],horizontal=True,key='sched_view')
+    chosen=st.date_input('Reference date',datetime.now(TZ).date(),key='sched_date')
+    if view=='Day':days=[chosen]
+    elif view=='Week':days=[chosen-timedelta(days=chosen.weekday())+timedelta(days=i) for i in range(7)]
+    else:
+        first=chosen.replace(day=1)
+        following=(first.replace(day=28)+timedelta(days=4)).replace(day=1)
+        days=[first+timedelta(days=i) for i in range((following-first).days)]
+    confirmed=[r for r in data if r['status'].strip().casefold() in ('confirmed','approved') and
+               r.get('start') and r.get('end') and (r.get('lane'),r.get('bay'))==key]
+    pending=[r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')
+             and ((r.get('lane') and r.get('bay') and (r['lane'],r['bay'])==key) or
+             (not (r.get('lane') and r.get('bay')) and any(x.key==key and x.stakeholder==r['department']
+                   and x.vehicle==normalize_vehicle(r['mode']) for x in rules)))]
+    def hour(d,h):
+        a=datetime.combine(d,time(h),tzinfo=TZ);b=a+timedelta(hours=1)
+        cf=[r for r in confirmed if r['start']<b and a<r['end']]
+        pn=[r for r in pending if r['start']<b and a<r['end']]
+        return {'Hour':f'{h:02d}:00','Confirmed / capacity':f'{len(cf)}/{capacity}',
+                'Vehicle types':', '.join(f"{r['mode']} ({r['vehicle']})" for r in cf),
+                'Pending candidates':len(pn)}
+    st.caption('Confirmed vehicles occupy this location. Submitted bookings are potential competitors, not physical occupancy.')
+    if view=='Day':st.dataframe(pd.DataFrame([hour(chosen,h) for h in range(9,22)]),hide_index=True,use_container_width=True)
+    elif view=='Week':
+        grid=[]
+        for h in range(9,22):
+            row={'Hour':f'{h:02d}:00'}
+            for d in days:
+                x=hour(d,h)
+                row[d.strftime('%a %d %b')]=x['Confirmed / capacity']+' '+(x['Vehicle types'] or f"{x['Pending candidates']} pending")
+            grid.append(row)
+        st.dataframe(pd.DataFrame(grid),hide_index=True,use_container_width=True)
+    else:
+        st.subheader(chosen.strftime('%B %Y'))
+        headings=st.columns(7)
+        for c,n in zip(headings,['Mon','Tue','Wed','Thu','Fri','Sat','Sun']):c.markdown('**'+n+'**')
+        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(chosen.year,chosen.month):
+            cells=st.columns(7)
+            for c,d in zip(cells,week):
+                if d.month!=chosen.month:c.caption(d.strftime('%d %b'));continue
+                a=datetime.combine(d,time.min,tzinfo=TZ);b=a+timedelta(days=1)
+                cf=sum(r['start']<b and a<r['end'] for r in confirmed)
+                pn=sum(r['start']<b and a<r['end'] for r in pending)
+                c.markdown('**'+str(d.day)+'**');c.caption(f'{cf} confirmed | {pn} pending')
+    start=datetime.combine(min(days),time.min,tzinfo=TZ)
+    end=datetime.combine(max(days)+timedelta(days=1),time.min,tzinfo=TZ)
+    for title,rows in [('Confirmed bookings',confirmed),('Pending competing requests',pending)]:
+        visible=[r for r in rows if r['start']<end and start<r['end']]
+        st.subheader(title)
+        if visible:
+            st.dataframe(pd.DataFrame([{'Booking':r['name'],'Vehicle Type':r['mode'],
+                'Vehicle Number':r['vehicle'],'Department':r['department'],
+                'Requestor':r['requestor'],'Start':str(r['start']),'End':str(r['end']),
+                'Duration':r['duration'],'Status':r['status']} for r in visible]),
+                hide_index=True,use_container_width=True)
+        else:st.caption('None for the selected period.')
+
 elif page=='Slot calendar':
     rules=capacity_rules()
     try:bookings=booking_objects(data)
