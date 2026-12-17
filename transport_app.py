@@ -560,23 +560,29 @@ def login():
 
 
 def plant_position(key):
-    # Approximate overlay coordinates transcribed from the annotated site plan.
+    # Percentage coordinates aligned to the user's annotated 1536x1024 plan.
     lane, area = key
-    if area == 'Warehouse 1': return (25, 18)
-    if area == 'Warehouse 2': return (51, 18)
-    if area == 'Warehouse 3': return (76, 18)
-    if area == 'Container Bay': return (79, 12)
-    if area == 'Container Yard': return (34, 82)
-    if area == 'Additive Decant Area 1': return (25, 59)
-    if area == 'Additive Decant Area 2': return (64, 59)
-    if area == 'PM Unloading Area': return (39, 64)
-    if area == 'Base Oil Tank 1': return (43, 45)
-    if area == 'Base Oil Tank 2': return (68, 45)
-    if area == 'Diesel Tank': return (80, 91)
-    if area == 'LSMGO Tank': return (83, 36)
-    if area == 'Base Oil Tank': return (39, 34) if 'Lane 1' in lane else (72, 63)
-    if area == 'FP Tank': return (75, 34) if 'Lane 1' in lane else (64, 77)
-    return (50, 50)
+    points = {
+        ('Lane 1 (Warehouse)', 'Warehouse 1'):(37,23),
+        ('Lane 1 (Warehouse)', 'Warehouse 2'):(69,23),
+        ('Lane 1 (Warehouse)', 'Warehouse 3'):(87,19),
+        ('Lane 1 (Warehouse)', 'Container Bay'):(77,15),
+        ('Lane 1 (Tank Farm)', 'Base Oil Tank'):(48,28),
+        ('Lane 1 (Tank Farm)', 'FP Tank'):(76,28),
+        ('Lane 2 (Tank Farm)', 'Base Oil Tank 1'):(43,48),
+        ('Lane 2 (Tank Farm)', 'Base Oil Tank 2'):(66,48),
+        ('Lane 2 (Tank Farm)', 'FP Tank'):(76,48),
+        ('Lane 3 (Small Warehouse)', 'Additive Decant Area 1'):(27,58),
+        ('Lane 3 (Big Warehouse)', 'PM Unloading Area'):(36,64),
+        ('Lane 3 (Blending Tank)', 'Additive Decant Area 2'):(68,58),
+        ('Lane 3 (Tank Farm)', 'Base Oil Tank'):(66,70),
+        ('Lane 3 (Tank Farm)', 'FP Tank'):(56,71),
+        ('Lane 3 (Container Yard)', 'Container Yard'):(40,76),
+        ('Lane 4 (Tank Farm)', 'Diesel Tank'):(79,95),
+        ('Lane 4 (Tank Farm)', 'FP Tank'):(57,95),
+        ('Jetty', 'LSMGO Tank'):(86,41),
+    }
+    return points.get(key,(50,50))
 
 # The OAuth callback returns to the root Streamlit URL with code and state.
 # Handle it before showing any page, and do not echo tokens or codes.
