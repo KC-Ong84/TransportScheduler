@@ -33,9 +33,9 @@ ROLE_PAGES = {
  'Production':['Book transport','My bookings','Slot calendar'],
  'Purchasing':['Book transport','My bookings','Slot calendar'],
  'Logistics':['Book transport','My bookings','Slot calendar'],
- 'Scheduler':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals"],
+ 'Scheduler':['Visual approvals','Book transport','My bookings','Slot calendar',"Today's arrivals"],
  'Gate':["Today's arrivals"],
- 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup','Visual approvals (pilot)']}
+ 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup','Visual approvals','Visual approvals (pilot)']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='GAP Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
@@ -552,7 +552,7 @@ def login():
         elif hmac.compare_digest(code,expected):
             st.session_state['role']=choice
             st.session_state['oauth_authenticated']=False
-            landing={'Scheduler':'Pending approvals','Gate':"Today's arrivals",'Admin':'Dashboard'}[choice]
+            landing={'Scheduler':'Visual approvals','Gate':"Today's arrivals",'Admin':'Dashboard'}[choice]
             go(landing)
             st.rerun()
         else:st.error('Incorrect access code.')
@@ -677,11 +677,11 @@ if page=='Dashboard':
             dated['Day']=dated['start'].apply(lambda x:x.date())
             st.bar_chart(dated.groupby('Day').size())
 
-elif page=='Visual approvals (pilot)':
-    if role!='Admin':st.error('Admin access required.');st.stop()
+elif page in ('Visual approvals','Visual approvals (pilot)'):
+    if role not in ('Scheduler','Admin'):st.error('Scheduler or Admin access required.');st.stop()
     import streamlit.components.v1 as components
     from gap_capacity_engine import allowed_locations
-    st.info('Admin visual allocations: stage and confirm bookings, or reject a Submitted booking below the map.')
+    st.info('Visual allocations: stage and confirm bookings, or reject a Submitted booking below the map.')
     rules=capacity_rules()
     pending=sorted([r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')],
                    key=lambda r:(r['start'],str(r['id'])))
@@ -740,7 +740,7 @@ elif page=='Visual approvals (pilot)':
         if loc not in {rule.key for rule in rules if rule.vehicle==normalize_vehicle(r['mode']) and rule.stakeholder==r['department']}:
             errors.append(f'{r["name"]}: incompatible location');continue
         staged.append((item_id,loc))
-    # Admin-only rejection on the Visual Approvals screen, independent of map staging.
+    # Authorized rejection on the Visual Approvals screen, independent of map staging.
     with st.expander('Reject a submitted booking', expanded=False):
         if not pending:
             st.info('No Submitted bookings available for rejection.')
@@ -828,8 +828,8 @@ elif page=='Visual approvals (pilot)':
         if success:st.success(f'{len(success)} confirmed in monday.com')
         if failed:st.error('Some bookings were not confirmed: '+str(failed))
         if success and not failed:st.rerun()
-elif page=='Plant layout mockup':
-    if role!='Admin':st.error('Admin access required.');st.stop()
+elif page=='Plant layout mockup' or (page=='Slot calendar' and role=='Scheduler'):
+    if role not in ('Scheduler','Admin'):st.error('Scheduler or Admin access required.');st.stop()
     import streamlit.components.v1 as components
     from gap_capacity_engine import pools
     rules=capacity_rules()
