@@ -35,7 +35,7 @@ ROLE_PAGES = {
  'Logistics':['Book transport','My bookings','Slot calendar'],
  'Scheduler':['Visual approvals','Book transport','My bookings','Slot calendar',"Today's arrivals"],
  'Gate':["Today's arrivals"],
- 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Plant layout mockup','Visual approvals','Visual approvals (pilot)']}
+ 'Admin':['Book transport','My bookings','Slot calendar','Pending approvals',"Today's arrivals",'Dashboard','Visual approvals','Visual approvals (pilot)']}
 ROLE_KEYS={'Production':'PRODUCTION_PIN','Purchasing':'PURCHASING_PIN','Scheduler':'SCHEDULER_PIN','Gate':'GATE_PIN','Admin':'ADMIN_PIN'}
 st.set_page_config(page_title='GAP Transport Scheduler App',page_icon='🚚',layout='wide')
 st.markdown("""<style>
@@ -650,6 +650,8 @@ if missing:st.error('Missing columns: '+', '.join(missing));st.stop()
 now=datetime.now(TZ)
 st.title(page)
 st.caption(f'{board["name"]} · Live monday.com records · Singapore time')
+# Scheduler Slot Calendar: four views sharing one reference date.
+calendar_view = st.radio('Calendar view', ['Daily', 'Weekly', 'Monthly', 'Plant View'], horizontal=True, key='scheduler_calendar_view') if page == 'Slot calendar' and role in ('Scheduler','Admin') else None
 if page=='Dashboard':
     st.subheader('Terminal overview')
     a,b,c=st.columns(3)
@@ -828,13 +830,13 @@ elif page in ('Visual approvals','Visual approvals (pilot)'):
         if success:st.success(f'{len(success)} confirmed in monday.com')
         if failed:st.error('Some bookings were not confirmed: '+str(failed))
         if success and not failed:st.rerun()
-elif page=='Plant layout mockup' or (page=='Slot calendar' and role=='Scheduler'):
+elif page=='Slot calendar' and role in ('Scheduler','Admin') and calendar_view=='Plant View':
     if role not in ('Scheduler','Admin'):st.error('Scheduler or Admin access required.');st.stop()
     import streamlit.components.v1 as components
     from gap_capacity_engine import pools
     rules=capacity_rules()
     day_col,hour_col=st.columns([1,2])
-    with day_col:day=st.date_input('Date',datetime.now(TZ).date(),key='plant_map_day')
+    with day_col:day=st.date_input('Date',datetime.now(TZ).date(),key='scheduler_calendar_date')
     # A list click updates the slider before the slider widget is created.
     day_start=datetime.combine(day,time.min,tzinfo=TZ)
     day_end=day_start+timedelta(days=1)
@@ -1044,8 +1046,8 @@ elif page=='Slot calendar' and role in ('Scheduler','Admin'):
     area=st.selectbox('Assigned Bay / Area',sorted({k[1] for k in keys if k[0]==lane}),key='sched_area')
     key=(lane,area)
     capacity=sum(v for k,v in pools(rules).items() if k[0]==key)
-    view=st.radio('View',['Day','Week','Month'],horizontal=True,key='sched_view')
-    chosen=st.date_input('Reference date',datetime.now(TZ).date(),key='sched_date')
+    view={'Daily':'Day','Weekly':'Week','Monthly':'Month'}[calendar_view] 
+    chosen=st.date_input('Reference date',datetime.now(TZ).date(),key='scheduler_calendar_date')
     if view=='Day':days=[chosen]
     elif view=='Week':days=[chosen-timedelta(days=chosen.weekday())+timedelta(days=i) for i in range(7)]
     else:
