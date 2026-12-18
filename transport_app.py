@@ -876,10 +876,12 @@ elif page=='Slot calendar' and role in ('Scheduler','Admin') and calendar_view==
     if not map_path.exists():st.error('LayoutPlant.png is missing from the app folder.');st.stop()
     image_data=base64.b64encode(map_path.read_bytes()).decode('ascii')
     payload=json.dumps(cards).replace('</','<\\/')
-    markup="""<div id="plant-ui"><div class="map"><img alt="GAP plant layout" src="data:image/png;base64,__IMAGE__"><div id="markers"></div></div><aside><h3 id="title">Select a location</h3><div id="detail" aria-live="polite">Click any occupancy card to view confirmed vehicles and pending competition.</div><p class="hint">Read-only prototype · Physical positions are approximate.</p></aside></div>
+    markup="""<div class="map-toolbar"><button id="zoom-out" type="button">−</button><span id="zoom-level">100%</span><button id="zoom-in" type="button">+</button><button id="zoom-reset" type="button">Reset</button></div><div id="plant-ui"><div class="map"><div class="map-canvas"><img alt="GAP plant layout" src="data:image/png;base64,__IMAGE__"><div id="markers"></div></div></div><aside><h3 id="title">Select a location</h3><div id="detail" aria-live="polite">Click any occupancy card to view confirmed vehicles and pending competition.</div><p class="hint">Read-only prototype · Physical positions are approximate.</p></aside></div>
 <style>
-#plant-ui{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,35%);gap:12px;font:13px system-ui;color:#1c234a}
-#plant-ui .map{aspect-ratio:3/2;height:auto;position:relative;overflow:hidden;background:#e5eaf0;border-radius:12px}
+#plant-ui{display:grid;grid-template-columns:minmax(0,4fr) minmax(200px,1fr);gap:12px;font:13px system-ui;color:#1c234a}
+.map-toolbar{display:flex;align-items:center;gap:8px;margin:0 0 8px;font:13px system-ui;color:#1c234a}.map-toolbar button{border:1px solid #aab6c8;background:white;border-radius:6px;padding:5px 12px;cursor:pointer}.map-toolbar button:focus-visible{outline:3px solid #f5821f}
+#plant-ui .map{aspect-ratio:3/2;height:auto;position:relative;overflow:auto;background:#e5eaf0;border-radius:12px}
+#plant-ui .map-canvas{width:100%;aspect-ratio:3/2;position:relative;zoom:1}
 #plant-ui .map img{width:100%;height:100%;object-fit:fill;display:block}
 #plant-ui #markers{position:absolute;inset:0}
 .lane-labels{position:absolute;inset:0;pointer-events:none;z-index:1}.lane-labels span{position:absolute;left:1.5%;background:#1d3567;color:white;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;white-space:nowrap}.lane-labels .jetty{left:auto;right:1%;top:50%;background:#f5821f} #plant-ui .mark{position:absolute;transform:translate(-50%,-50%);border:2px solid #258349;background:#effcf3;color:#143c2a;border-radius:9px;padding:5px 7px;width:112px;max-height:72px;overflow:hidden;white-space:normal;overflow-wrap:break-word;cursor:pointer;box-shadow:0 2px 7px #0005;font-size:10px;line-height:1.35;text-align:center}
@@ -896,7 +898,7 @@ elif page=='Slot calendar' and role in ('Scheduler','Admin') and calendar_view==
 @media(prefers-color-scheme:dark){#plant-ui aside{background:#20283b;color:#f3f6ff}#plant-ui .entry{background:#29344a;color:#f3f6ff}}
 </style>
 <script>
-(()=>{const root=document.getElementById('plant-ui');const data=__DATA__;const selected=__SELECTED__;const markers=root.querySelector('#markers');const detail=root.querySelector('#detail');const title=root.querySelector('#title');
+(()=>{const root=document.getElementById('plant-ui');const data=__DATA__;const selected=__SELECTED__;const markers=root.querySelector('#markers');const detail=root.querySelector('#detail');const title=root.querySelector('#title');const canvas=root.querySelector('.map-canvas');let zoom=1;function setZoom(v){zoom=Math.max(1,Math.min(2.5,v));canvas.style.zoom=zoom;document.getElementById('zoom-level').textContent=Math.round(zoom*100)+'%'}document.getElementById('zoom-in').onclick=()=>setZoom(zoom+.25);document.getElementById('zoom-out').onclick=()=>setZoom(zoom-.25);document.getElementById('zoom-reset').onclick=()=>{setZoom(1);root.querySelector('.map').scrollTo(0,0)};
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
 function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();detail.append(el('p','Confirmed occupancy: '+c.used+' / '+c.cap));
  detail.append(el('h4','Confirmed vehicles'));if(!c.fixed.length)detail.append(el('p','No confirmed vehicles for this hour.'));
@@ -923,22 +925,30 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
     } if selected_booking else None).replace('</','<\\/')
     markup=markup.replace('__SELECTED__',selected_payload)
     markup=markup.replace('__IMAGE__',image_data).replace('__DATA__',payload)
-    list_col,map_col=st.columns([1,4],gap='small')
-    with list_col:
+    expanded=st.toggle('⛶ Expand Plant View',key='plant_map_expanded',help='Enlarge the map; daily bookings remain available below it.')
+    if expanded:
+        st.caption('Expanded map · Use + / − to zoom and scroll inside the map to inspect locations.')
+        list_col,map_col=st.columns([1,99],gap='small')
+    else:
+        list_col,map_col=st.columns([15,85],gap='small')
+    def render_daily_bookings():
         st.markdown('**Bookings for the day**')
         confirmed_count=sum(r['status'].strip().casefold() in ('confirmed','approved') for r in daily)
         st.caption(f'{len(daily)} bookings · {confirmed_count} confirmed · {len(daily)-confirmed_count} pending')
         if not daily:st.info('No active bookings for this date.')
-        with st.container(height=530,border=True):
+        with st.container(height=530 if not expanded else 230,border=True):
             for r in daily:
                 is_fixed=r['status'].strip().casefold() in ('confirmed','approved')
                 status='Confirmed' if is_fixed else 'Submitted'
                 label=f"{('Continues' if r['start']<day_start else r['start'].strftime('%H:%M'))} · {r['name']}\n{r['mode']} · {r['vehicle']}\n{status}"
                 st.button(label,key='plant_jump_'+str(r['id']),use_container_width=True,
                           on_click=jump_to_booking,args=(r['id'],))
+    if not expanded:
+        with list_col:render_daily_bookings()
     with map_col:
-        components.html(markup,height=575,scrolling=False)
-
+        components.html(markup,height=900 if expanded else 690,scrolling=False)
+    if expanded:
+        with st.expander('Bookings for the day',expanded=False):render_daily_bookings()
     st.caption('Map cards reflect the selected hour. Confirmed bookings occupy capacity; submitted bookings are shown separately as potential competition.')
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
