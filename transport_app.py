@@ -893,8 +893,8 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
     rules=capacity_rules()
-    dept=st.selectbox('Booking department',['Production','Purchasing','Logistics'],key='booking_department') if role in ('Scheduler','Admin') else role
-    if role in ('Production','Purchasing','Logistics'):st.caption('Booking department: '+dept)
+    dept='Scheduler' if role=='Scheduler' else (st.selectbox('Booking department',['Production','Purchasing','Logistics'],key='booking_department') if role=='Admin' else role)
+    if role in ('Production','Purchasing','Logistics','Scheduler'):st.caption('Booking department: '+dept)
     allowed=vehicle_options(rules,dept)
     if not allowed:st.error('No vehicle types configured for this department.');st.stop()
     mode=st.selectbox('Vehicle type',allowed,key='booking_vehicle_type')
