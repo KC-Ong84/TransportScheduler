@@ -896,6 +896,10 @@ elif page=='Book transport':
     dept='Scheduler' if role=='Scheduler' else (st.selectbox('Booking department',['Production','Purchasing','Logistics'],key='booking_department') if role=='Admin' else role)
     if role in ('Production','Purchasing','Logistics','Scheduler'):st.caption('Booking department: '+dept)
     allowed=vehicle_options(rules,dept)
+    # Scheduler booking UI excludes containers and trucks; Admin retains all configured options.
+    if role=='Scheduler':
+        excluded={'Truck','20FT Container','40FT Container'}
+        allowed=[v for v in allowed if normalize_vehicle(v) not in excluded]
     if not allowed:st.error('No vehicle types configured for this department.');st.stop()
     mode=st.selectbox('Vehicle type',allowed,key='booking_vehicle_type')
     day=st.date_input('Arrival date',now.date()+timedelta(days=2),key='booking_day')
