@@ -900,8 +900,15 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
  detail.append(el('h4','Confirmed vehicles'));if(!c.fixed.length)detail.append(el('p','No confirmed vehicles for this hour.'));
  c.fixed.forEach(b=>{const box=el('div',undefined,'entry');box.append(el('strong',b.type+' · '+b.number),el('div',b.description+' · '+b.department),el('div',b.start+' to '+b.end));detail.append(box)});
  detail.append(el('h4','Pending competing requests: '+c.pending));c.competing.forEach(b=>{const box=el('div',undefined,'entry');box.append(el('strong',b.type+' · '+b.number),el('div',b.description+' · '+b.department));detail.append(box)})}
- data.forEach(c=>{const b=el('button',undefined,'mark '+(c.cap>0&&c.used>=c.cap?'full':c.used?'partial':''));b.type='button';b.style.left=c.x+'%';b.style.top=c.y+'%';b.title=c.lane+' | '+c.area+' · '+c.used+'/'+c.cap;b.append(el('strong',c.area),el('span',c.used+'/'+c.cap));if(c.fixed.length)b.append(el('span',c.fixed[0].type+' · '+c.fixed[0].number+(c.fixed.length>1?' +'+(c.fixed.length-1)+' more':''),'vehicle'));if(c.pending)b.append(el('small',c.pending+' pending'));b.addEventListener('click',()=>show(c));markers.append(b)});
- if(data.length)show(data[0]);})();
+ data.forEach(c=>{const b=el('button',undefined,'mark '+(c.cap>0&&c.used>=c.cap?'full':c.used?'partial':''));b.type='button';b.dataset.lane=c.lane;b.dataset.area=c.area;b.style.left=c.x+'%';b.style.top=c.y+'%';b.title=c.lane+' | '+c.area+' · '+c.used+'/'+c.cap;b.append(el('strong',c.area),el('span',c.used+'/'+c.cap));if(c.fixed.length)b.append(el('span',c.fixed[0].type+' · '+c.fixed[0].number+(c.fixed.length>1?' +'+(c.fixed.length-1)+' more':''),'vehicle'));if(c.pending)b.append(el('small',c.pending+' pending'));b.addEventListener('click',()=>show(c));markers.append(b)});
+   if(selected){
+     const target=data.find(c=>c.lane.trim().toLowerCase()===selected.lane.trim().toLowerCase()&&c.area.trim().toLowerCase()===selected.area.trim().toLowerCase());
+     if(target){show(target);const marker=[...markers.querySelectorAll('button')].find(b=>b.dataset.lane===target.lane&&b.dataset.area===target.area);if(marker){marker.classList.add('selected');marker.setAttribute('aria-current','true')}}
+     else{title.textContent=selected.lane&&selected.area?selected.lane+' | '+selected.area:'Selected booking';detail.replaceChildren()}
+     const box=el('div',undefined,'entry selected-booking');
+     box.append(el('strong',selected.name+' · '+selected.status),el('div',selected.vehicle+' · '+selected.number),el('div',selected.department),el('div',selected.start+' to '+selected.end),el('div',selected.lane&&selected.area?selected.lane+' | '+selected.area:'No confirmed physical assignment'));
+     detail.prepend(box);
+   }else if(data.length)show(data[0]);})();
 </script>"""
     selected_booking=next((r for r in daily if str(r['id'])==st.session_state.get('plant_jump_booking')),None)
     selected_payload=json.dumps({
@@ -911,7 +918,7 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
         'start':selected_booking['start'].strftime('%d %b %Y %H:%M'),
         'end':selected_booking['end'].strftime('%d %b %Y %H:%M'),
         'lane':selected_booking.get('lane',''),'area':selected_booking.get('bay','')
-    } if selected_booking else None).replace('</','<\/')
+    } if selected_booking else None).replace('</','<\\/')
     markup=markup.replace('__SELECTED__',selected_payload)
     markup=markup.replace('__IMAGE__',image_data).replace('__DATA__',payload)
     list_col,map_col=st.columns([1,4],gap='small')
@@ -924,7 +931,7 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
             for r in daily:
                 is_fixed=r['status'].strip().casefold() in ('confirmed','approved')
                 status='Confirmed' if is_fixed else 'Submitted'
-                label=f"{r['start']:%H:%M} · {r['name']}\n{r['mode']} · {r['vehicle']}\n{status}"
+                label=f"{('Continues' if r['start']<day_start else r['start'].strftime('%H:%M'))} · {r['name']}\n{r['mode']} · {r['vehicle']}\n{status}"
                 st.button(label,key='plant_jump_'+str(r['id']),use_container_width=True,
                           on_click=jump_to_booking,args=(r['id'],))
     with map_col:
