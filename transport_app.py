@@ -681,7 +681,7 @@ elif page=='Visual approvals (pilot)':
     if role!='Admin':st.error('Admin access required.');st.stop()
     import streamlit.components.v1 as components
     from gap_capacity_engine import allowed_locations
-    st.info('Admin-only visual allocation pilot. Drag or tap a pending booking, then choose a location. This page does not change monday.com.')
+    st.info('Admin visual allocations: stage and confirm bookings, or reject a Submitted booking below the map.')
     rules=capacity_rules()
     pending=sorted([r for r in data if r['status'].strip().casefold()=='submitted' and r.get('start') and r.get('end')],
                    key=lambda r:(r['start'],str(r['id'])))
@@ -740,6 +740,42 @@ elif page=='Visual approvals (pilot)':
         if loc not in {rule.key for rule in rules if rule.vehicle==normalize_vehicle(r['mode']) and rule.stakeholder==r['department']}:
             errors.append(f'{r["name"]}: incompatible location');continue
         staged.append((item_id,loc))
+    # Admin-only rejection on the Visual Approvals screen, independent of map staging.
+    with st.expander('Reject a submitted booking', expanded=False):
+        if not pending:
+            st.info('No Submitted bookings available for rejection.')
+        else:
+            reject_ids=[str(r['id']) for r in pending]
+            reject_id=st.selectbox('Booking to reject',reject_ids,
+                format_func=lambda i:next(f"{r['name']} | {r['mode']} | {r['vehicle']} | {r['start']:%d %b %Y %H:%M}" for r in pending if str(r['id'])==i),
+                key='visual_reject_booking')
+            reject_reason=st.text_area('Rejection reason (required)',key='visual_reject_reason')
+            reject_ack=st.checkbox('Confirm rejection of this booking',key='visual_reject_ack')
+            if st.button('Confirm rejection in monday.com',key='visual_reject_submit',
+                         disabled=not (reject_reason.strip() and reject_ack),type='secondary'):
+                try:
+                    _,fresh_cols,raw=load_board(bid)
+                    fresh=records(raw,fresh_cols)
+                    target=next((r for r in fresh if str(r['id'])==reject_id),None)
+                    if target is None or target['status'].strip().casefold()!='submitted':
+                        raise ValueError('Booking is no longer Submitted; refresh before rejecting.')
+                    changes={'status':'Rejected'}
+                    if fresh_cols.get('remark'):
+                        changes['remark']=reject_reason.strip()
+                    update(bid,reject_id,values(fresh_cols,changes))
+                except (ValueError,RuntimeError,KeyError) as exc:
+                    st.error(f'Rejection was not completed: {exc}')
+                else:
+                    st.session_state['gap_visual_staged']=[x for x in st.session_state.get('gap_visual_staged',[])
+                        if isinstance(x,dict) and str(x.get('id'))!=reject_id]
+                    cached_board.clear()
+                    try:
+                        post_rejection(reject_id,reject_reason.strip())
+                    except RuntimeError as exc:
+                        st.warning(f'Booking rejected, but posting the monday.com update failed: {exc}')
+                    else:
+                        st.success('Booking rejected and reason posted to monday.com.')
+                    st.rerun()
     if staged:
         st.subheader('Visual allocation staging')
         st.dataframe([{'Booking':pending_by_id[i]['name'],'Lane':loc[0],'Area':loc[1]} for i,loc in staged],hide_index=True)
