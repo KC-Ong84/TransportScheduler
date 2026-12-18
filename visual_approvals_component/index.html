@@ -30,6 +30,9 @@ window.addEventListener('message',function(event){
  // allocation preview, and staged cards when the underlying bookings/map have not changed.
  const signature=JSON.stringify([window._requests,window._locations]);
  if(lastDataSignature===signature && document.querySelector('#va')){
+   // Server state is authoritative after Confirm All. Reconcile it without
+   // recreating the map or losing the current selection.
+   if(typeof window.syncConfirmedStage==='function')window.syncConfirmedStage(window._staged);
    window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:Math.max(600,document.body.scrollHeight+10)},'*');
    return;
  }
@@ -45,6 +48,19 @@ function setCurrent(r){current=r;selectedBookingId=r.id;root.querySelectorAll('.
  root.querySelectorAll('.target').forEach(x=>{const k=x.dataset.key; x.hidden=!r.permitted.some(y=>JSON.stringify(y)===k);x.classList.remove('ok','bad');x.classList.add(r.available.some(y=>JSON.stringify(y)===k)?'ok':'bad')});
  preview.replaceChildren(node('p','Selected: '+r.name+' | '+r.vehicle+' | '+r.number),node('p','Booking period: '+r.start+' to '+r.end));}
 function sendStage(){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:Array.from(staged.values()),dataType:'json'},'*')}
+window.syncConfirmedStage=function(serverRows){
+  const incoming=new Map((serverRows||[]).map(x=>[String(x.id),x]));
+  const local=JSON.stringify(Array.from(staged.values()));
+  const remote=JSON.stringify(Array.from(incoming.values()));
+  if(local!==remote){
+    staged.clear();incoming.forEach((value,id)=>staged.set(id,value));
+    renderBatch();
+    if(current && !requests.some(r=>r.id===current.id)){
+      if(requests.length)setCurrent(requests[0]);
+      else preview.textContent='No Submitted bookings available.';
+    }
+  }
+};
 function renderBatch(){batch.replaceChildren(node('h4','Staged allocations ('+staged.size+')'));staged.forEach((v,k)=>{const row=node('div',v.name+' → '+v.lane+' / '+v.area,'preview-row');const remove=node('button','Remove');remove.type='button';remove.addEventListener('click',()=>{staged.delete(k);sendStage();renderBatch()});row.append(remove);batch.append(row)});batch.append(node('p','Staged choices are sent to Streamlit for validation.'))}
 function propose(l){if(!current){preview.textContent='Select a pending booking first.';return}
  const permitted=current.permitted.some(x=>JSON.stringify(x)===key(l));const available=current.available.some(x=>JSON.stringify(x)===key(l));
