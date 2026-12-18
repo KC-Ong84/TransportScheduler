@@ -20,9 +20,20 @@
 </style>
 </template><script>
 const layout=document.getElementById('layout');
+let selectedBookingId=null;
+let lastDataSignature=null;
+
 window.addEventListener('message',function(event){
  const m=event.data;if(!m||m.type!=='streamlit:render')return;
  window._requests=m.args.requests||[];window._locations=m.args.locations||[];window._staged=m.args.staged||[];
+ // Streamlit reruns after setComponentValue. Keep the existing DOM, selection,
+ // allocation preview, and staged cards when the underlying bookings/map have not changed.
+ const signature=JSON.stringify([window._requests,window._locations]);
+ if(lastDataSignature===signature && document.querySelector('#va')){
+   window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:Math.max(600,document.body.scrollHeight+10)},'*');
+   return;
+ }
+ lastDataSignature=signature;
  document.getElementById('mount').replaceChildren(layout.content.cloneNode(true));
  const img=document.querySelector('#va .map img');if(img)img.src='data:image/png;base64,'+m.args.image;
 
@@ -30,7 +41,7 @@ window.addEventListener('message',function(event){
 const queue=root.querySelector('#queue'),targets=root.querySelector('#targets'),preview=root.querySelector('#preview'),batch=root.querySelector('#batch-list');let current=null;const staged=new Map((window._staged||[]).map(x=>[x.id,x]));
 function node(tag,text,cls){let n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function key(l){return JSON.stringify([l.lane,l.area])}
-function setCurrent(r){current=r;root.querySelectorAll('.booking').forEach(x=>x.classList.toggle('active',x.dataset.id===r.id));
+function setCurrent(r){current=r;selectedBookingId=r.id;root.querySelectorAll('.booking').forEach(x=>x.classList.toggle('active',x.dataset.id===r.id));
  root.querySelectorAll('.target').forEach(x=>{const k=x.dataset.key; x.hidden=!r.permitted.some(y=>JSON.stringify(y)===k);x.classList.remove('ok','bad');x.classList.add(r.available.some(y=>JSON.stringify(y)===k)?'ok':'bad')});
  preview.replaceChildren(node('p','Selected: '+r.name+' | '+r.vehicle+' | '+r.number),node('p','Booking period: '+r.start+' to '+r.end));}
 function sendStage(){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setComponentValue',value:Array.from(staged.values()),dataType:'json'},'*')}
@@ -52,7 +63,7 @@ function propose(l){if(!current){preview.textContent='Select a pending booking f
 }
 requests.forEach(r=>{const b=node('button',undefined,'booking');b.type='button';b.draggable=true;b.dataset.id=r.id;b.append(node('strong',r.name),node('span',r.vehicle+' · '+r.number),node('small',r.department+' | '+r.start));b.addEventListener('click',()=>setCurrent(r));b.addEventListener('dragstart',e=>{setCurrent(r);e.dataTransfer.setData('text/plain',r.id);e.dataTransfer.effectAllowed='move'});queue.append(b)});
 renderBatch();locations.forEach(l=>{const b=node('button',l.area==='FP Tank' ? 'Lane '+l.lane.match(/Lane ([0-9]+)/)[1]+' FP Tank' : l.area,'target');b.type='button';b.style.left=l.x+'%';b.style.top=l.y+'%';b.dataset.key=key(l);b.title=l.lane+' | '+l.area;b.addEventListener('click',()=>propose(l));b.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move'});b.addEventListener('drop',e=>{e.preventDefault();const id=e.dataTransfer.getData('text/plain');const r=requests.find(x=>x.id===id);if(r)setCurrent(r);propose(l)});targets.append(b)});
-if(requests.length)setCurrent(requests[0]);else preview.textContent='No Submitted bookings available for this preview.';})();
+if(requests.length)setCurrent(requests.find(r=>r.id===selectedBookingId)||requests[0]);else preview.textContent='No Submitted bookings available for this preview.';})();
 
  window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:Math.max(600,document.body.scrollHeight+10)},'*');
 });
