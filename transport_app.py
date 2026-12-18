@@ -1189,14 +1189,46 @@ elif page=='My bookings':
             st.error('Requestor must be a monday.com People column.');st.stop()
         mine=[r for r in data if uid in r['requestor_ids']]
     else:
-        try:
-            users=load_monday_users()
-            lookup={str(u['id']):u for u in users}
-            if not lookup:st.info('No requestors found.');st.stop()
-            uid=st.selectbox('Requestor',list(lookup),format_func=lambda x:lookup[x]['name'])
-            mine=[r for r in data if uid in r['requestor_ids']] if cols['requestor']['type']=='people' else [r for r in data if r['requestor'].strip().casefold()==lookup[uid]['name'].strip().casefold()]
-        except RuntimeError as exc:st.error(str(exc));st.stop()
-    show_my_bookings(mine)
+        mine=list(data)
+    # Rolling two-calendar-month window, while retaining every future/current booking.
+    today=datetime.now(TZ)
+    cutoff_day=(pd.Timestamp(today.date())-pd.DateOffset(months=2)).date()
+    cutoff=datetime.combine(cutoff_day,datetime.min.time(),tzinfo=TZ)
+    def keep_recent(r):
+        end=r.get('end') or r.get('start')
+        return end is None or end>=cutoff or (r.get('start') and r['start']>=today)
+    mine=[r for r in mine if keep_recent(r)]
+    mine.sort(key=lambda r:r.get('start') or today,reverse=True)
+    def active_booking(r):
+        status=(r.get('status') or '').strip().casefold()
+        return status not in ('rejected','cancelled','canceled') and (r.get('end') or r.get('start') or today)>=today
+    active=[r for r in mine if active_booking(r)]
+    history=[r for r in mine if not active_booking(r)]
+    st.caption(f'Showing the last two months of history (since {cutoff_day:%d %b %Y}) and all upcoming bookings. Older records remain in monday.com.')
+    def booking_grid(rows):
+        if not rows:
+            st.info('No bookings in this section.');return
+        entries=[]
+        for r in rows:
+            entry={'Booking':r['name'],'Requestor':r.get('requestor',''),
+                   'Department':r.get('department',''),
+                   'Start':r['start'].strftime('%d %b %Y %H:%M') if r.get('start') else '',
+                   'End':r['end'].strftime('%d %b %Y %H:%M') if r.get('end') else '',
+                   'Vehicle':r.get('vehicle',''),'Status':r.get('status',''),
+                   'Assigned Lane':r.get('lane',''),'Assigned Bay / Area':r.get('bay','')}
+            entries.append(entry)
+        st.dataframe(pd.DataFrame(entries),hide_index=True,use_container_width=True)
+    st.subheader(f'Active / upcoming bookings ({len(active)})')
+    booking_grid(active)
+    with st.expander(f'Past / rejected bookings ({len(history)})',expanded=False):
+        visible=history
+        if role in ('Scheduler','Admin'):
+            query=st.text_input('Search recent booking history',key='my_booking_history_search',placeholder='Booking, requestor, vehicle, department, PO or transporter')
+            if query.strip():
+                q=query.strip().casefold()
+                visible=[r for r in visible if any(q in str(r.get(k,'')).casefold() for k in ('name','requestor','vehicle','department','po','transporter','cargo','id'))]
+        booking_grid(visible)
+    # Actions remain subject to the original role/status and 24-hour restrictions.
     if mine:
         st.subheader('Booking details and actions')
         selected_id=st.selectbox('Select my booking',[r['id'] for r in mine],
