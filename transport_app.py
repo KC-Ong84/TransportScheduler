@@ -835,7 +835,23 @@ elif page=='Plant layout mockup':
     rules=capacity_rules()
     day_col,hour_col=st.columns([1,2])
     with day_col:day=st.date_input('Date',datetime.now(TZ).date(),key='plant_map_day')
-    with hour_col:hour=st.select_slider('Hour',options=[f'{h:02d}:00' for h in range(9,22)],value='09:00',key='plant_map_hour')
+    # A list click updates the slider before the slider widget is created.
+    day_start=datetime.combine(day,time.min,tzinfo=TZ)
+    day_end=day_start+timedelta(days=1)
+    daily=sorted([r for r in data if is_active(r.get('status','')) and r.get('start')
+                  and r.get('end') and r['start']<day_end and day_start<r['end']],
+                 key=lambda r:(r['start'],str(r['id'])))
+    if st.session_state.get('plant_jump_day')!=day.isoformat():
+        st.session_state['plant_jump_day']=day.isoformat()
+        st.session_state.pop('plant_jump_booking',None)
+    def jump_to_booking(booking_id):
+        booking=next((r for r in daily if str(r['id'])==str(booking_id)),None)
+        if booking:
+            # Clamp bookings outside the displayed operating-hour slider.
+            target=max(9,min(21,max(booking['start'],day_start).hour))
+            st.session_state['plant_map_hour']=f'{target:02d}:00'
+            st.session_state['plant_jump_booking']=str(booking_id)
+    with hour_col:hour=st.select_slider('Hour',options=[f'{h:02d}:00' for h in range(9,22)],key='plant_map_hour')
     begin=datetime.combine(day,time(int(hour[:2])),tzinfo=TZ)
     finish=begin+timedelta(hours=1)
     capacity=pools(rules)
@@ -878,7 +894,7 @@ elif page=='Plant layout mockup':
 @media(prefers-color-scheme:dark){#plant-ui aside{background:#20283b;color:#f3f6ff}#plant-ui .entry{background:#29344a;color:#f3f6ff}}
 </style>
 <script>
-(()=>{const root=document.getElementById('plant-ui');const data=__DATA__;const markers=root.querySelector('#markers');const detail=root.querySelector('#detail');const title=root.querySelector('#title');
+(()=>{const root=document.getElementById('plant-ui');const data=__DATA__;const selected=__SELECTED__;const markers=root.querySelector('#markers');const detail=root.querySelector('#detail');const title=root.querySelector('#title');
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
 function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();detail.append(el('p','Confirmed occupancy: '+c.used+' / '+c.cap));
  detail.append(el('h4','Confirmed vehicles'));if(!c.fixed.length)detail.append(el('p','No confirmed vehicles for this hour.'));
@@ -887,8 +903,33 @@ function show(c){title.textContent=c.lane+' | '+c.area;detail.replaceChildren();
  data.forEach(c=>{const b=el('button',undefined,'mark '+(c.cap>0&&c.used>=c.cap?'full':c.used?'partial':''));b.type='button';b.style.left=c.x+'%';b.style.top=c.y+'%';b.title=c.lane+' | '+c.area+' · '+c.used+'/'+c.cap;b.append(el('strong',c.area),el('span',c.used+'/'+c.cap));if(c.fixed.length)b.append(el('span',c.fixed[0].type+' · '+c.fixed[0].number+(c.fixed.length>1?' +'+(c.fixed.length-1)+' more':''),'vehicle'));if(c.pending)b.append(el('small',c.pending+' pending'));b.addEventListener('click',()=>show(c));markers.append(b)});
  if(data.length)show(data[0]);})();
 </script>"""
+    selected_booking=next((r for r in daily if str(r['id'])==st.session_state.get('plant_jump_booking')),None)
+    selected_payload=json.dumps({
+        'name':selected_booking['name'],'status':selected_booking['status'],
+        'vehicle':selected_booking['mode'],'number':selected_booking['vehicle'],
+        'department':selected_booking['department'],
+        'start':selected_booking['start'].strftime('%d %b %Y %H:%M'),
+        'end':selected_booking['end'].strftime('%d %b %Y %H:%M'),
+        'lane':selected_booking.get('lane',''),'area':selected_booking.get('bay','')
+    } if selected_booking else None).replace('</','<\/')
+    markup=markup.replace('__SELECTED__',selected_payload)
     markup=markup.replace('__IMAGE__',image_data).replace('__DATA__',payload)
-    components.html(markup,height=575,scrolling=False)
+    list_col,map_col=st.columns([1,4],gap='small')
+    with list_col:
+        st.markdown('**Bookings for the day**')
+        confirmed_count=sum(r['status'].strip().casefold() in ('confirmed','approved') for r in daily)
+        st.caption(f'{len(daily)} bookings · {confirmed_count} confirmed · {len(daily)-confirmed_count} pending')
+        if not daily:st.info('No active bookings for this date.')
+        with st.container(height=530,border=True):
+            for r in daily:
+                is_fixed=r['status'].strip().casefold() in ('confirmed','approved')
+                status='Confirmed' if is_fixed else 'Submitted'
+                label=f"{r['start']:%H:%M} · {r['name']}\n{r['mode']} · {r['vehicle']}\n{status}"
+                st.button(label,key='plant_jump_'+str(r['id']),use_container_width=True,
+                          on_click=jump_to_booking,args=(r['id'],))
+    with map_col:
+        components.html(markup,height=575,scrolling=False)
+
     st.caption('Map cards reflect the selected hour. Confirmed bookings occupy capacity; submitted bookings are shown separately as potential competition.')
 elif page=='Book transport':
     st.info('Available booking durations depend on the selected vehicle type. Please submit bookings at least 24 hours in advance.')
